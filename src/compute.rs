@@ -10,6 +10,21 @@ pub enum ComputeStatus {
 
 pub type ComputeResult = WebScanResult;
 
+/// A scan and its revision, which changes whenever the scan is replaced,
+/// even by one with the same settings (another backend, another table):
+/// work started on one scan tells it from the next by this.
+#[derive(Clone, Copy)]
+pub struct Scan<'a> {
+    pub archive: &'a ComputeResult,
+    pub revision: u64,
+}
+
+impl<'a> Scan<'a> {
+    pub const fn new(archive: &'a ComputeResult, revision: u64) -> Self {
+        Self { archive, revision }
+    }
+}
+
 /// As in the CLI, which compares paths: the same molecule twice is a homo-dimer,
 /// so the scan reuses one CG body and Manybody accepts it. Names don't matter;
 /// other chains make another molecule.

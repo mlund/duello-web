@@ -24,7 +24,7 @@ pub fn show(
     });
     if info.record_trajectory && !progress.recording {
         ui.colored_label(
-            egui::Color32::YELLOW,
+            ui.visuals().warn_fg_color,
             "Trajectory reached its size cap; recording stopped",
         );
     }
@@ -36,14 +36,16 @@ pub fn show(
 }
 
 /// Read-only rows of (label, tooltip, value).
-fn rows(ui: &mut egui::Ui, rows: &[(&str, &str, String)]) {
+pub(super) fn rows(ui: &mut egui::Ui, rows: &[(&str, &str, String)]) {
     for (label, tip, text) in rows {
         row(ui, label, tip, |ui| ui.label(text));
     }
 }
 
-fn show_or_dash(x: Option<f64>, digits: usize) -> String {
-    x.map_or("–".to_string(), |v| format!("{v:.digits$}"))
+pub(super) fn show_or_dash(x: Option<f64>, digits: usize) -> String {
+    x.map_or(crate::widgets::MISSING.to_string(), |v| {
+        format!("{v:.digits$}")
+    })
 }
 
 pub(super) fn stage_label(stage: Stage) -> &'static str {
@@ -109,6 +111,28 @@ fn energy_rows(ui: &mut egui::Ui, stats: &RunStats, progress: Progress, info: Ru
                 per_body(stats.energy.variance),
             ),
         ],
+    );
+}
+
+/// An MC run handed to dynamics: it stopped before producing averages or
+/// curves, so only where equilibration ended.
+pub fn handed_over(ui: &mut egui::Ui, progress: Progress, info: RunInfo) {
+    grid("mc_stats").striped(true).show(ui, |ui| {
+        run_rows(ui, progress);
+        handover_energy(ui, progress);
+        system_rows(ui, info);
+    });
+}
+
+fn handover_energy(ui: &mut egui::Ui, progress: Progress) {
+    rows(
+        ui,
+        &[(
+            "U/N at handover",
+            "Energy per molecule, averaged over copies, when equilibration ended and \
+             the dynamic run took over",
+            format!("{:.3} kT", progress.energy_per_body),
+        )],
     );
 }
 

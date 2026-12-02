@@ -8,7 +8,7 @@ mod summary;
 mod sweep;
 mod thermo;
 mod vant_hoff;
-use crate::compute::{ComputeResult, ComputeStatus};
+use crate::compute::{ComputeResult, ComputeStatus, Scan};
 use crate::conditions::SolutionConditions;
 use crate::files::save_file;
 use crate::forcefield::ForceField;
@@ -75,6 +75,8 @@ pub struct TwobodyTab {
     fell_back: bool,
     status: ComputeStatus,
     result: Option<ComputeResult>,
+    /// Bumped by `set_result`, the only writer of `result`.
+    revision: u64,
     /// Streamed while a scan runs, then replaced by the result's.
     curves: Option<Curves>,
     shown: Shown,
@@ -110,6 +112,7 @@ impl TwobodyTab {
             fell_back: false,
             status: ComputeStatus::Idle,
             result: None,
+            revision: 0,
             curves: None,
             shown: Shown::default(),
             modes: ModesView::default(),
@@ -126,6 +129,10 @@ impl TwobodyTab {
     /// The finished or imported scan, if any.
     pub fn archive(&self) -> Option<&ComputeResult> {
         self.result.as_ref()
+    }
+
+    pub fn scan(&self) -> Option<Scan<'_>> {
+        (self.result.as_ref()).map(|archive| Scan::new(archive, self.revision))
     }
 
     /// Drains background channels; keeps repainting while a scan runs, since
@@ -158,9 +165,8 @@ impl TwobodyTab {
                 self.install_result(scan);
             }
             None => {
-                self.result = None;
+                self.set_result(None);
                 self.curves = None;
-                self.modes.invalidate();
             }
         }
     }
@@ -601,7 +607,7 @@ impl TwobodyTab {
         let pair = picked.map(|(_, file)| file.clone());
 
         self.error = None;
-        self.result = None;
+        self.set_result(None);
         self.status = ComputeStatus::Running {
             current_r: 0,
             total_r: 1,
@@ -706,7 +712,14 @@ impl TwobodyTab {
             self.inputs.rmin = result.settings.rmin;
         }
         self.curves.get_or_insert_with(Curves::new).finish(&result);
-        self.result = Some(result);
+        self.set_result(Some(result));
+    }
+
+    /// The only writer of `result`, so every replacement changes the
+    /// revision that dynamics and the mode table key on.
+    fn set_result(&mut self, result: Option<ComputeResult>) {
+        self.result = result;
+        self.revision += 1;
         self.modes.invalidate();
     }
 
@@ -898,4 +911,26 @@ fn molecule_picker(
             "A structure loaded in Onebody. Picking the same one for both molecules \
             scans a homo-dimer, which Manybody needs.",
         );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Manybody ties a dynamic run to the scan it equilibrated on by this,
+    /// so every way the scan is replaced must change it.
+    #[test]
+    fn replacing_the_scan_changes_its_revision() {
+        let mut tab = TwobodyTab::new();
+        let revision = |tab: &TwobodyTab| tab.scan().map(|s| s.revision);
+        tab.show_opened(Some(crate::test_archive::archive()), None);
+        let first = revision(&tab);
+        tab.show_opened(Some(crate::test_archive::attractive()), None);
+        let second = revision(&tab);
+        assert_ne!(second, first, "another table, same settings");
+        tab.show_opened(None, None);
+        assert!(tab.scan().is_none());
+        tab.show_opened(Some(crate::test_archive::attractive()), None);
+        assert_ne!(revision(&tab), second, "the same scan, reloaded");
+    }
 }

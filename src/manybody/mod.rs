@@ -3,29 +3,37 @@
 //! I(q), P(q) and S_eff(q), and run statistics. The left panel holds the
 //! inputs and run control; each analysis is a floating window.
 
+pub mod dynamics;
 mod pane;
 mod plots;
 mod results;
 mod scene;
 mod stats;
 
+use crate::compute::Scan;
 use crate::conditions::SolutionConditions;
 use crate::transport::{Action, Phase, Transport};
-use crate::widgets::{grid, placeholder, set_in_onebody};
+use crate::widgets::{grid, placeholder, set_in_onebody, Overridable};
 use crate::windows;
-use duello::archive::{CgBody, ScanArchive};
+use duello::archive::ScanArchive;
+use duello::archive::StructureFile;
 use duello::nbody::{
     box_length, Device, HsyFluid, MsaOverrides, NBodyRun, Progress, RunRecord, RunSpec, Scattering,
     Stage, RESIDUE_FORM_FACTORS,
 };
 use duello::solution::PARTIAL_SPECIFIC_VOLUME;
+use dynamics::{Dynamics, Handover, Mode};
 use pane::Pane;
 pub use results::Opened;
 use results::Results;
+use std::borrow::Cow;
 use std::future::Future;
 use std::sync::mpsc;
 
 use crate::budget::{self, Instant};
+
+/// The recording cap, as duello's `max_trajectory_bytes` default.
+pub(crate) const TRAJECTORY_MEMORY: &str = "up to 256 MB in browser memory";
 
 const TRANSPORT: Transport = Transport {
     run_tip: "Equilibrate, then sample until stopped",
@@ -84,13 +92,19 @@ pub struct ManybodyTab {
     viewer: crate::viewer::Viewer,
     /// Copy shown in the Simulation pane.
     view_copy: usize,
+    dynamics: Dynamics,
+    /// What the MC run hands to dynamics once in production; lives and
+    /// dies with that run (see `stop`).
+    handover: Option<Handover>,
 }
 
 struct Starting {
     spec: RunSpec,
-    /// The molecule the bead sums place, to detect a scan swapped meanwhile.
-    reference: CgBody,
+    /// The scan's revision at Run, to detect a scan swapped meanwhile.
+    revision: u64,
     scattering: mpsc::Receiver<anyhow::Result<Scattering>>,
+    /// Becomes the run's at launch; dropped with an abandoned setup.
+    handover: Option<Handover>,
 }
 
 #[derive(Clone, Copy)]
@@ -151,6 +165,8 @@ impl Default for ManybodyTab {
             run_id: 0,
             viewer: Default::default(),
             view_copy: 0,
+            dynamics: Dynamics::default(),
+            handover: None,
         }
     }
 }
@@ -159,7 +175,7 @@ impl ManybodyTab {
     /// True while something arrives without user input (sweeps, GPU setup
     /// or late GPU frames), so the app keeps repainting.
     pub fn is_busy(&self) -> bool {
-        self.running || self.starting.is_some() || self.unsettled
+        self.running || self.starting.is_some() || self.unsettled || self.dynamics.is_busy()
     }
 
     /// True while a run is live or starting, even paused: replacing the
@@ -168,37 +184,73 @@ impl ManybodyTab {
         self.phase() != Phase::Idle || self.unsettled
     }
 
+    /// The mode whose panes to show: a run going is its mode's; when idle,
+    /// the results on screen decide, as they are what Save writes; with
+    /// none, the mode chosen for the next run.
+    fn shown_mode(&self) -> Mode {
+        if self.phase() == Phase::Idle {
+            if self.handed_over() {
+                return Mode::Dynamics;
+            }
+            if self.results().is_some() {
+                return Mode::Equilibrium;
+            }
+        }
+        self.dynamics.mode()
+    }
+
+    /// Whether the MC run on screen started the dynamic run shown: any new
+    /// MC run drops earlier dynamics, so one shown is this run's.
+    fn handed_over(&self) -> bool {
+        self.dynamics.shown().is_some()
+    }
+
+    #[cfg(test)]
+    pub fn dynamics(&self) -> &Dynamics {
+        &self.dynamics
+    }
+
     /// Advances a running simulation by one frame's budget; called every
     /// frame whichever tab is shown, so switching tabs doesn't pause it.
     /// `archive` completes a GPU setup that finished meanwhile.
-    pub fn tick(&mut self, archive: Option<&ScanArchive>) {
-        self.poll_start(archive);
+    pub fn tick(&mut self, scan: Option<Scan>) {
+        self.poll_start(scan);
         // Every run folds in late GPU frames; a running one steps only once
         // none are out, so they can't pile up faster than the GPU returns them.
         let pending = self.settle();
         if self.running && !pending {
-            self.advance();
+            self.advance(scan);
+        }
+        if let Err(e) = self.dynamics.tick() {
+            self.error = Some(e);
         }
     }
 
-    /// `archive` is the scan loaded in the Twobody tab, if any.
+    /// `scan` is the one loaded in the Twobody tab, if any.
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
-        archive: Option<&ScanArchive>,
+        scan: Option<Scan>,
+        structure: Option<&StructureFile>,
         conditions: &SolutionConditions,
     ) {
         egui::Panel::left("manybody_inputs")
             .min_size(220.0)
-            .show(ui, |ui| self.ui_inputs(ui, archive, conditions));
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .show(ui, |ui| self.ui_inputs(ui, scan, structure, conditions))
+            });
         egui::CentralPanel::default().show(ui, |ui| self.ui_windows(ui));
     }
 
     /// Each pane fetches its data inside its closure, so a collapsed pane
     /// does no work.
     fn ui_windows(&mut self, ui: &mut egui::Ui) {
-        for pane in Pane::ALL {
-            windows::show(ui, pane, |ui| self.ui_pane(ui, pane));
+        // A saved dynamic run comes without the MC run, and so its energy trace.
+        let no_trace = self.handed_over() && self.results().is_none();
+        let panes = Pane::shown(self.shown_mode()).into_iter();
+        for placed in panes.filter(|p| !(no_trace && p.pane == Pane::Energy)) {
+            windows::show(ui, placed, |ui| self.ui_pane(ui, placed.pane));
         }
     }
 
@@ -209,6 +261,39 @@ impl ManybodyTab {
             Pane::PairCorrelation => self.ui_pair_correlation(ui),
             Pane::Stats => self.ui_stats(ui),
             Pane::Simulation => self.ui_simulation(ui),
+            Pane::Diffusion | Pane::Rotation | Pane::Experimental => {
+                self.ui_dynamics_pane(ui, pane)
+            }
+        }
+    }
+
+    fn ui_dynamics_pane(&mut self, ui: &mut egui::Ui, pane: Pane) {
+        let Some(shown) = self.dynamics.shown() else {
+            let waiting = if self.is_active() {
+                "Waiting for the run to reach production, then the GPU."
+            } else {
+                "Press Run: the box equilibrates, then dynamics starts on the GPU."
+            };
+            return placeholder(ui, waiting);
+        };
+        let report = shown.report();
+        if report.frames < 2 {
+            let why = if self.dynamics.phase().is_some() {
+                "Waiting for production frames from the GPU."
+            } else {
+                "The run ended with too few production frames to analyse."
+            };
+            return placeholder(ui, why);
+        }
+        let id = self.run_id;
+        match pane {
+            Pane::Diffusion => dynamics::panes::diffusion(ui, report, id),
+            Pane::Rotation => dynamics::panes::rotation(ui, report, id),
+            _ => {
+                let error = &mut self.error;
+                egui::ScrollArea::vertical()
+                    .show(ui, |ui| dynamics::panes::experimental(ui, report, error));
+            }
         }
     }
 
@@ -269,6 +354,13 @@ impl ManybodyTab {
 
     /// What Save session takes from this tab beyond its inputs, if anything.
     pub fn saved_results(&self) -> Option<&'static str> {
+        if let Some(dynamics) = self.dynamics.shown() {
+            return Some(if dynamics.trajectory().is_some() {
+                "the dynamic run's diffusion, rotation and trajectory"
+            } else {
+                "the dynamic run's diffusion and rotation"
+            });
+        }
         let trajectory = self.results()?.trajectory().is_some();
         Some(if trajectory {
             "the Manybody run's curves, statistics and trajectory"
@@ -279,7 +371,9 @@ impl ManybodyTab {
 
     /// Replaces any run with an opened session's, or none; the inputs are
     /// `restore`'s.
-    pub fn show_opened(&mut self, opened: Option<Opened>) {
+    pub fn show_opened(&mut self, opened: Option<Opened>, dynamics: Option<dynamics::Saved>) {
+        self.dynamics.show_opened(dynamics);
+        self.handover = None;
         (self.run, self.starting) = (None, None);
         (self.running, self.unsettled) = (false, false);
         (self.error, self.gpu_note) = (None, None);
@@ -304,22 +398,45 @@ impl ManybodyTab {
         let (Some(run), Some(info)) = (&self.run, self.run_info) else {
             return placeholder(ui, "Start a run to see the box.");
         };
+        // Once handed over, the GPU copies move and the MC run stands still.
+        let gpu_copies = self.dynamics.copies();
+        let copies = gpu_copies.unwrap_or(info.copies);
         // A new run may have fewer copies than the one last shown.
-        if self.view_copy >= info.copies {
+        if self.view_copy >= copies {
             self.view_copy = 0;
         }
-        if info.copies > 1 {
-            copy_picker(ui, &mut self.view_copy, info.copies);
+        if copies > 1 {
+            copy_picker(ui, &mut self.view_copy, copies);
         }
-        let Ok(frame) = run.frame(self.view_copy) else {
-            return;
+        // Borrowed from the GPU run: it changes only once per frame interval.
+        let frame = match gpu_copies {
+            Some(_) => self.dynamics.frame(self.view_copy).map(Cow::Borrowed),
+            None => run.frame(self.view_copy).ok().map(Cow::Owned),
         };
-        let key = (self.run_id, frame.copy, frame.sweep);
+        let Some(frame) = frame else {
+            return placeholder(ui, "Waiting for the first frame from the GPU.");
+        };
+        // The dynamic run's sweeps restart at zero, so the source is part of the key.
+        let key = (self.run_id, gpu_copies.is_some(), frame.copy, frame.sweep);
         self.viewer
             .ui(ui, key, || scene::scene(&frame, run.reference()));
     }
 
     fn ui_stats(&mut self, ui: &mut egui::Ui) {
+        // A dynamic run shown is this MC run's (see `handed_over`), whose
+        // Experimental pane exports what the MC run never produced; a saved
+        // one comes without the MC run.
+        if let Some(run) = self.dynamics.shown() {
+            let handover = self.progress.zip(self.run_info);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if let Some((progress, info)) = handover {
+                    stats::handed_over(ui, progress, info);
+                    crate::widgets::section(ui);
+                }
+                dynamics::panes::stats(ui, run);
+            });
+            return;
+        }
         let Some(results) = Results::of(&self.run, &self.opened) else {
             return placeholder(ui, "Start a run to see its statistics.");
         };
@@ -334,48 +451,78 @@ impl ManybodyTab {
     fn ui_inputs(
         &mut self,
         ui: &mut egui::Ui,
-        archive: Option<&ScanArchive>,
+        scan: Option<Scan>,
+        structure: Option<&StructureFile>,
         conditions: &SolutionConditions,
     ) {
-        let archive = archive.filter(|a| a.settings.homo_dimer);
+        let scan = scan.filter(|s| s.archive.settings.homo_dimer);
+        let archive = scan.map(|s| s.archive);
         let molarity = conditions.protein_molarity();
-        // Controls and errors don't depend on the loaded scan, which may have
-        // changed since the run started.
-        let blocked = self.start_blocker(archive, molarity);
+        self.dynamics.ui_mode(ui, self.phase() == Phase::Idle);
+        // The transport and errors don't need a scan, which may have changed
+        // since the run started.
+        let dynamics = (self.dynamics).blocker(structure.is_some(), scan, self.n_bodies);
+        let blocked = self.start_blocker(archive, molarity).or(dynamics);
         let phase = self.phase();
         if let Some(action) = TRANSPORT.ui(ui, phase, blocked, Some(self.can_reset(phase))) {
-            self.act(action, archive, molarity);
+            self.act(action, scan, structure, molarity);
         }
         let phase = self.phase();
         self.ui_status_line(ui, phase, blocked, molarity);
         if let Some(e) = &self.error {
-            ui.colored_label(egui::Color32::RED, e);
+            ui.colored_label(ui.visuals().error_fg_color, e);
         }
-        let Some(archive) = archive else {
+        if self.dynamics.mode() == Mode::Dynamics {
+            self.dynamics.ui_progress(ui);
+        }
+        let Some(scan) = scan else {
             return;
         };
+        let archive = scan.archive;
+        // Each mode shows only the inputs its runs use.
+        let equilibrium = self.dynamics.mode() == Mode::Equilibrium;
         // Inputs describe the next run, which only Stop then Run starts.
         ui.add_enabled_ui(phase == Phase::Idle, |ui| {
             section(ui, "Monte Carlo");
             self.ui_box(ui, archive, conditions);
-            ui.checkbox(&mut self.record_trajectory, "Record trajectory")
-                .on_hover_text(
-                    "Keep every production frame (up to 256 MB in browser memory) for the \
-                     .traj download; `duello nbody-expand` turns it into a bead XTC. Off, \
-                     the curves are the same and memory stays small",
-                );
+            if equilibrium {
+                self.ui_mc_trajectory(ui);
+            }
             egui::CollapsingHeader::new("Move settings")
                 .default_open(false)
                 .show(ui, |ui| self.ui_mc_inputs(ui, molarity))
                 .header_response
                 .on_hover_text("Copies and move steps; the defaults suit most runs");
-            self.ui_scattering(ui, molarity);
+            if equilibrium {
+                self.ui_scattering(ui, molarity);
+            }
         });
+        if !equilibrium {
+            section(ui, "Dynamics (GPU)");
+            let (millimolar, n) = (conditions.protein_millimolar, self.n_bodies);
+            ui.add_enabled_ui(phase == Phase::Idle, |ui| {
+                (self.dynamics).ui_section(ui, scan, structure, millimolar, n)
+            });
+            return;
+        }
         // Theory only: editable while a run goes, which takes each change.
         self.ui_msa(ui, archive, molarity);
     }
 
+    fn ui_mc_trajectory(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.record_trajectory, "Record trajectory")
+            .on_hover_text(format!(
+                "Keep every production frame ({TRAJECTORY_MEMORY}) for the \
+                 .traj download; `duello nbody-expand` turns it into a bead XTC. Off, \
+                 the curves are the same and memory stays small"
+            ));
+    }
+
     fn phase(&self) -> Phase {
+        // Once handed over, the transport drives the dynamic run.
+        if let Some(phase) = self.dynamics.phase() {
+            return phase;
+        }
         match (self.starting.is_some(), self.live_run().is_some()) {
             (true, _) => Phase::Starting,
             (false, true) if self.running => Phase::Running,
@@ -406,11 +553,20 @@ impl ManybodyTab {
             .then_some("The box is smaller than the table: increase N")
     }
 
-    fn act(&mut self, action: Action, archive: Option<&ScanArchive>, molarity: f64) {
+    fn act(
+        &mut self,
+        action: Action,
+        scan: Option<Scan>,
+        structure: Option<&StructureFile>,
+        molarity: f64,
+    ) {
+        if self.dynamics.phase().is_some() {
+            return self.dynamics.act(action);
+        }
         match action {
             Action::Start => {
-                if let Some(archive) = archive {
-                    self.start(archive, molarity);
+                if let Some(scan) = scan {
+                    self.start(scan, structure, molarity);
                 }
             }
             Action::Pause => self.running = false,
@@ -437,6 +593,9 @@ impl ManybodyTab {
                     ui.weak("Setting up GPU…")
                 });
             }
+            Phase::Running | Phase::Paused if self.dynamics.phase().is_some() => {
+                ui.weak(self.dynamics.status().unwrap_or_default());
+            }
             Phase::Running | Phase::Paused => {
                 let paused = if self.running { "" } else { "Paused · " };
                 let stage = self
@@ -453,7 +612,7 @@ impl ManybodyTab {
         }
         if let Some(note) = &self.gpu_note {
             ui.colored_label(
-                egui::Color32::YELLOW,
+                ui.visuals().warn_fg_color,
                 "GPU unavailable; detailed I(q) on CPU",
             )
             .on_hover_text(format!(
@@ -496,7 +655,7 @@ impl ManybodyTab {
                 conditions.protein_millimolar
             )));
         if let Some(why) = conditions.stale(&archive.settings) {
-            ui.colored_label(egui::Color32::YELLOW, "Scan predates the conditions")
+            ui.colored_label(ui.visuals().warn_fg_color, "Scan predates the conditions")
                 .on_hover_text(format!(
                     "{why}. The run uses the scan's table and ionic strength; re-scan in \
                      Twobody to use the current conditions"
@@ -505,7 +664,7 @@ impl ManybodyTab {
         let needed = 2.0 * archive.table.rmax;
         if !self.box_fits(archive, molarity) {
             ui.colored_label(
-                egui::Color32::LIGHT_RED,
+                ui.visuals().error_fg_color,
                 format!("Box below the table's {needed:.0} Å: increase N"),
             );
         }
@@ -607,11 +766,14 @@ impl ManybodyTab {
         ui.label(format!("Charge Z = {:+.1} e", sphere.charge))
             .on_hover_text("Net charge of the scanned molecule");
         if !solved {
-            ui.colored_label(egui::Color32::YELLOW, "No MSA solution: curve not shown")
-                .on_hover_text("Too dense or too strongly repulsive for the rescaling");
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "No MSA solution: curve not shown",
+            )
+            .on_hover_text("Too dense or too strongly repulsive for the rescaling");
         }
         if let Some(e) = &self.msa_error {
-            ui.colored_label(egui::Color32::RED, e);
+            ui.colored_label(ui.visuals().error_fg_color, e);
         }
     }
 
@@ -667,18 +829,29 @@ impl ManybodyTab {
         box_length(self.n_bodies, molarity)
     }
 
-    /// The run the inputs describe, at protein `molarity` (mol/L).
+    /// The run the inputs describe, at protein `molarity` (mol/L); saved
+    /// as shown, whatever the mode.
     pub fn spec(&self, molarity: f64) -> RunSpec {
+        self.spec_for(molarity, false)
+    }
+
+    /// What Run starts: Dynamics only equilibrates, so it needs neither
+    /// bead sums nor an MC trajectory.
+    fn run_spec(&self, molarity: f64) -> RunSpec {
+        self.spec_for(molarity, self.dynamics.mode() == Mode::Dynamics)
+    }
+
+    fn spec_for(&self, molarity: f64, equilibrate_only: bool) -> RunSpec {
         let mut spec = RunSpec::new(self.n_bodies, molarity);
         spec.copies = self.copies;
-        spec.centres_only = !self.detailed;
+        spec.centres_only = !self.detailed || equilibrate_only;
         spec.vectors_per_bin = self.vectors_per_bin;
         spec.translation = self.translation;
         spec.rotation = self.rotation;
         spec.tune_steps = self.tune_steps;
         spec.msa = self.msa;
-        spec.record_trajectory = self.record_trajectory;
-        if !self.detailed {
+        spec.record_trajectory = self.record_trajectory && !equilibrate_only;
+        if spec.centres_only {
             // Mass-centre frames cost little next to the sweeps between them.
             spec.sweeps_per_frame = spec.sweeps_per_check;
         }
@@ -703,29 +876,40 @@ impl ManybodyTab {
     }
 
     /// Detailed runs set up GPU bead sums first; `poll_start` launches them.
-    fn start(&mut self, archive: &ScanArchive, molarity: f64) {
+    fn start(&mut self, scan: Scan, structure: Option<&StructureFile>, molarity: f64) {
+        let archive = scan.archive;
         // The last results stay shown and saved until `launch` replaces them,
         // so a failed start keeps them.
-        let mut spec = self.spec(molarity);
+        let mut spec = self.run_spec(molarity);
         self.gpu_note = None;
         self.error = None;
-        if !self.detailed {
+        let handover = match self.dynamics.mode() {
+            Mode::Equilibrium => None,
+            Mode::Dynamics => {
+                match (self.dynamics).plan(scan, structure, molarity * 1e3, self.n_bodies) {
+                    Ok(handover) => Some(handover),
+                    Err(e) => return self.error = Some(e),
+                }
+            }
+        };
+        if spec.centres_only {
             let run = NBodyRun::start(archive, spec, RESIDUE_FORM_FACTORS);
-            return self.launch(archive, run);
+            return self.launch(archive, run, handover);
         }
         spec.device = Device::Gpu;
         let setup = NBodyRun::scattering(archive, &spec, RESIDUE_FORM_FACTORS);
         self.starting = Some(Starting {
             spec,
-            reference: archive.bodies[0].clone(),
+            revision: scan.revision,
             scattering: spawn(setup),
+            handover,
         });
     }
 
     /// Any setup error falls back to the CPU, which reports it again if it
     /// wasn't the GPU's. That fallback blocks, harmlessly: CPU setup never
     /// awaits.
-    fn poll_start(&mut self, archive: Option<&ScanArchive>) {
+    fn poll_start(&mut self, scan: Option<Scan>) {
         let Some(starting) = self.starting.take() else {
             return;
         };
@@ -739,10 +923,11 @@ impl ManybodyTab {
         };
         let Starting {
             mut spec,
-            reference,
+            revision,
+            handover,
             ..
         } = starting;
-        let Some(archive) = archive.filter(|a| a.bodies[0] == reference) else {
+        let Some(archive) = scan.filter(|s| s.revision == revision).map(|s| s.archive) else {
             self.error = Some("the scan changed during GPU setup; press Run again".into());
             return;
         };
@@ -755,12 +940,22 @@ impl ManybodyTab {
                 run
             }
         };
-        self.launch(archive, run);
+        self.launch(archive, run, handover);
     }
 
-    fn launch(&mut self, archive: &ScanArchive, run: anyhow::Result<NBodyRun>) {
+    /// `handover` is what the run hands to dynamics in production; it lives
+    /// only as long as the run (see `stop`).
+    fn launch(
+        &mut self,
+        archive: &ScanArchive,
+        run: anyhow::Result<NBodyRun>,
+        handover: Option<Handover>,
+    ) {
         match run {
             Ok(run) => {
+                // Else Save would pair them with a run they didn't come from.
+                self.dynamics.clear_results();
+                self.handover = handover;
                 let ionic_strength = archive.settings.ionic_strength;
                 self.run_info = Some(RunInfo::new(run.spec(), ionic_strength));
                 self.run = Some(run);
@@ -794,6 +989,7 @@ impl ManybodyTab {
     }
 
     fn stop(&mut self) {
+        self.handover = None;
         if let Some(run) = &mut self.run {
             run.stop();
             // A zero-sweep step just reports the stopped state; if even that
@@ -827,7 +1023,7 @@ impl ManybodyTab {
     }
 
     /// One budgeted step, then retune the budget.
-    fn advance(&mut self) {
+    fn advance(&mut self, scan: Option<Scan>) {
         let Some(run) = &mut self.run else { return };
         let was_equilibrating = matches!(
             self.progress.map(|p| p.stage),
@@ -842,6 +1038,11 @@ impl ManybodyTab {
         // The step may have sent GPU frames; the next tick's settle tells,
         // and repaints until then even if the run is paused or stopped.
         self.unsettled = true;
+        if let Stage::Production { equilibrated } = progress.stage {
+            if let Some(handover) = self.handover.take() {
+                return self.hand_over(scan, handover, equilibrated);
+            }
+        }
         if was_equilibrating && progress.stage != Stage::Equilibrating {
             // Production steps cost far more per sweep: start the budget over.
             self.sweeps_per_frame = 1;
@@ -851,67 +1052,72 @@ impl ManybodyTab {
     }
 }
 
-fn msa_fields(ui: &mut egui::Ui, overrides: &mut MsaOverrides, derived: &HsyFluid) {
-    grid("manybody_msa").show(ui, |ui| {
-        overridable(
-            ui,
-            "Diameter σ",
-            &mut overrides.diameter,
-            derived.diameter,
-            &format!(
-                "Hard-sphere diameter. Default: a sphere of the molecule's volume, \
-                 molar mass × {PARTIAL_SPECIFIC_VOLUME} cm³/g (a typical protein \
-                 partial specific volume)"
-            ),
-        );
-        overridable(
-            ui,
-            "Debye length",
-            &mut overrides.debye_length,
-            derived.debye_length,
-            "Screening length κ⁻¹ of the Yukawa repulsion. Default: from the scan's \
-             ionic strength, the same κ the MC table screens with",
-        );
-    });
+impl ManybodyTab {
+    /// Equilibrated: the MC run pauses and its frames start the dynamic run.
+    /// Stopped, not paused: once dynamics ends, Run starts afresh instead
+    /// of resuming MC production.
+    fn hand_over(&mut self, scan: Option<Scan>, handover: Handover, equilibrated: bool) {
+        let frames = self.run.as_ref().map(NBodyRun::frames);
+        self.stop();
+        let (Some(frames), Some(scan)) = (frames, scan) else {
+            self.error = Some("the scan was unloaded before dynamics could start".into());
+            return;
+        };
+        if let Err(e) = self.dynamics.handover(scan, frames, equilibrated, handover) {
+            self.error = Some(e);
+        }
+    }
+
+    /// What Save session takes from this tab's runs.
+    pub fn saved_parts(&self) -> SavedParts<'_> {
+        // Handed over, the MC run stopped at its first production step: its
+        // curves are hidden and meaningless, so the file holds the dynamic run
+        // (and so no equilibration trace, by choice).
+        let results = self.results().filter(|_| !self.handed_over());
+        let dynamics = self.dynamics.shown();
+        SavedParts {
+            run: results.map(|r| r.record()),
+            trajectory: results.and_then(|r| r.trajectory()),
+            dynamics: dynamics.map(|d| d.record()),
+            dynamic_trajectory: dynamics.and_then(|d| d.trajectory()),
+        }
+    }
 }
 
-/// A length that shows its derived default until edited; the reset button
-/// returns to tracking the default.
-fn overridable(
-    ui: &mut egui::Ui,
-    label: &str,
-    choice: &mut Option<f64>,
-    default: f64,
-    hover: &str,
-) {
-    ui.label(label).on_hover_text(hover);
-    ui.horizontal(|ui| {
-        let mut value = choice.unwrap_or(default);
-        let edited = ui
-            .add(
-                egui::DragValue::new(&mut value)
-                    .range(0.1..=1e4)
-                    // Else a default outside the range is clamped, which
-                    // counts as an edit and stores an override.
-                    .clamp_existing_to_range(false)
-                    .speed(0.1)
-                    .max_decimals(1)
-                    .suffix(" Å"),
-            )
-            .on_hover_text(hover)
-            .changed();
-        if edited {
-            *choice = Some(value);
+/// Runs to save, borrowed where they live.
+#[derive(Default)]
+pub struct SavedParts<'a> {
+    pub run: Option<Cow<'a, RunRecord>>,
+    pub trajectory: Option<Cow<'a, [u8]>>,
+    pub dynamics: Option<Cow<'a, duello::dmc::DynamicRecord>>,
+    pub dynamic_trajectory: Option<&'a [u8]>,
+}
+
+fn msa_fields(ui: &mut egui::Ui, overrides: &mut MsaOverrides, derived: &HsyFluid) {
+    fn length<'a>(label: &'a str, hover: &'a str) -> Overridable<'a> {
+        Overridable {
+            label,
+            unit: "Å",
+            scale: 1.0,
+            range: [0.1, 1e4],
+            decimals: 1,
+            hover,
         }
-        let reset = ui
-            .add_enabled(choice.is_some(), egui::Button::new("↺").small())
-            .on_hover_text(format!("Back to the default, {default:.1} Å"))
-            .on_disabled_hover_text("Showing the default");
-        if reset.clicked() {
-            *choice = None;
-        }
+    }
+    grid("manybody_msa").show(ui, |ui| {
+        let diameter = format!(
+            "Hard-sphere diameter. Default: a sphere of the molecule's volume, \
+             molar mass × {PARTIAL_SPECIFIC_VOLUME} cm³/g (a typical protein \
+             partial specific volume)"
+        );
+        length("Diameter σ", &diameter).ui(ui, &mut overrides.diameter, Some(derived.diameter));
+        length(
+            "Debye length",
+            "Screening length κ⁻¹ of the Yukawa repulsion. Default: from the scan's \
+             ionic strength, the same κ the MC table screens with",
+        )
+        .ui(ui, &mut overrides.debye_length, Some(derived.debye_length));
     });
-    ui.end_row();
 }
 
 /// `results` once they have production frames; until then a placeholder
@@ -954,7 +1160,7 @@ fn copy_picker(ui: &mut egui::Ui, copy: &mut usize, copies: usize) {
 
 /// Runs `future` without blocking the browser's event loop, which GPU
 /// readbacks need; natively it simply completes here.
-fn spawn<T: 'static>(future: impl Future<Output = T> + 'static) -> mpsc::Receiver<T> {
+pub(crate) fn spawn<T: 'static>(future: impl Future<Output = T> + 'static) -> mpsc::Receiver<T> {
     let (tx, rx) = mpsc::channel();
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_futures::spawn_local(async move {
@@ -1006,9 +1212,9 @@ mod tests {
             copies: 1,
             ..Default::default()
         };
-        live.start(&archive, molarity);
+        live.start(Scan::new(&archive, 0), None, molarity);
         for _ in 0..20 {
-            live.tick(Some(&archive));
+            live.tick(Some(Scan::new(&archive, 0)));
         }
         live.stop();
         let sweeps = live.progress.unwrap().sweep;
@@ -1017,10 +1223,13 @@ mod tests {
 
         // No scan: the record alone must describe its run.
         let mut opened = ManybodyTab::default();
-        opened.show_opened(Some(Opened {
-            record: saved.clone(),
-            trajectory: None,
-        }));
+        opened.show_opened(
+            Some(Opened {
+                record: saved.clone(),
+                trajectory: None,
+            }),
+            None,
+        );
         assert!(opened.phase() == Phase::Idle);
         let (shown, was) = (opened.results().unwrap(), live.results().unwrap());
         assert_eq!(shown.curve(), was.curve());
@@ -1029,7 +1238,7 @@ mod tests {
         let status = opened.idle_status(None, molarity);
         assert_eq!(status, format!("Loaded from file · {sweeps} sweeps"));
 
-        opened.show_opened(None);
+        opened.show_opened(None, None);
         assert!(
             opened.results().is_none(),
             "a session without a run clears it"

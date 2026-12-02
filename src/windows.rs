@@ -15,6 +15,11 @@ pub trait Pane: Copy {
     fn tooltip(self) -> &'static str;
     /// Where the pane first opens.
     fn slot(self) -> Slot;
+    /// Tells apart panes that open in the same slot in different layouts;
+    /// stable, as users' layouts are kept under it.
+    fn key(self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// A cell on the [`Pane::GRID`], `span` columns wide.
@@ -26,9 +31,10 @@ pub struct Slot {
 }
 
 /// From the type and the slot, not the title, so retitling keeps users' layouts.
-fn id<P: Pane>(pane: P) -> egui::Id {
+pub(crate) fn id<P: Pane>(pane: P) -> egui::Id {
     let Slot { col, row, .. } = pane.slot();
-    egui::Id::unique((std::any::type_name::<P>(), col, row))
+    let id = egui::Id::unique((std::any::type_name::<P>(), col, row));
+    pane.key().map_or(id, |key| id.with(key))
 }
 
 /// Tiled so no pane starts hidden under another.
