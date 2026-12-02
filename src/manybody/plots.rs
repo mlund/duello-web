@@ -250,12 +250,17 @@ fn to_points(q: &[f64], values: &[f64], axes: LogAxes) -> Vec<[f64; 2]> {
         .collect()
 }
 
-fn log_label(label: &str, log: bool) -> String {
+pub(super) fn log_label(label: &str, log: bool) -> String {
     if log {
         format!("log₁₀ {label}")
     } else {
         label.to_string()
     }
+}
+
+/// The dashed theory and reference lines' colour, shared across panes.
+pub(super) fn reference_color(dark_mode: bool) -> egui::Color32 {
+    style_color(Style::Reference, dark_mode)
 }
 
 fn style_color(style: Style, dark_mode: bool) -> egui::Color32 {

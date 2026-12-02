@@ -1,14 +1,16 @@
 use crate::conditions::SolutionConditions;
 use crate::forcefield::ForceField;
+use crate::manybody::dynamics::Saved;
 use crate::manybody::ManybodyTab;
 use crate::manybody::Opened;
+use crate::manybody::SavedParts;
 use crate::onebody::OnebodyTab;
 use crate::session_file::SessionFile;
 use crate::structures::Structures;
 use crate::twobody::TwobodyTab;
 use duello::archive::Session;
+use duello::archive::StructureFile;
 use duello::bundle::{Bundle, BundleRef, Extracts};
-use duello::nbody::RunRecord;
 
 pub struct DuelloApp {
     tab: Tab,
@@ -106,29 +108,23 @@ impl DuelloApp {
     }
 
     /// What Save session writes, given `session` from [`Self::session`]
-    /// and `run` from Manybody's results.
-    fn bundle<'a>(
-        &'a self,
-        session: &'a Session,
-        run: Option<&'a RunRecord>,
-        trajectory: Option<&'a [u8]>,
-    ) -> BundleRef<'a> {
+    /// and `runs` from Manybody.
+    fn bundle<'a>(&'a self, session: &'a Session, runs: &'a SavedParts<'a>) -> BundleRef<'a> {
         BundleRef {
             session,
             scan: self.twobody.archive(),
-            run,
-            trajectory,
+            run: runs.run.as_deref(),
+            trajectory: runs.trajectory.as_deref(),
+            dynamics: runs.dynamics.as_deref(),
+            dynamic_trajectory: runs.dynamic_trajectory,
         }
     }
 
     fn save_session(&mut self) {
         let zip = || {
-            let results = self.manybody.results();
-            let run = results.map(|r| r.record());
-            let trajectory = results.and_then(|r| r.trajectory());
+            let runs = self.manybody.saved_parts();
             let session = self.session();
-            let bundle = self.bundle(&session, run.as_deref(), trajectory.as_deref());
-            bundle.to_zip(&self.extracts())
+            self.bundle(&session, &runs).to_zip(&self.extracts())
         };
         if let Err(e) = SessionFile::save(zip) {
             self.notice = Some(format!("Save failed: {e:#}"));
@@ -165,6 +161,8 @@ impl DuelloApp {
             scan,
             run: record,
             trajectory,
+            dynamics,
+            dynamic_trajectory,
         } = bundle;
         let Session {
             inputs,
@@ -190,7 +188,11 @@ impl DuelloApp {
         }
         self.manybody.restore(run.as_ref(), self.twobody.archive());
         let opened = record.map(|record| Opened { record, trajectory });
-        self.manybody.show_opened(opened);
+        let saved = dynamics.map(|record| Saved {
+            record,
+            trajectory: dynamic_trajectory,
+        });
+        self.manybody.show_opened(opened, saved);
         if from_cli {
             return;
         }
@@ -315,13 +317,23 @@ impl DuelloApp {
     }
 }
 
+/// The scanned molecule's structure, which dynamics takes D_t⁰ from. Free,
+/// so the Manybody tab can be borrowed mutably beside it.
+fn scanned_structure<'a>(
+    twobody: &TwobodyTab,
+    structures: &'a Structures,
+) -> Option<&'a StructureFile> {
+    let [a, _] = twobody.scanned(structures)?;
+    structures.get(a)
+}
+
 impl eframe::App for DuelloApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.structures.poll();
         self.twobody.poll(&ctx);
         egui::Panel::top("tabs").show(ui, |ui| self.ui_top_bar(ui));
-        self.manybody.tick(self.twobody.archive());
+        self.manybody.tick(self.twobody.scan());
         match self.tab {
             Tab::Onebody => {
                 // Z and mass for the estimate, from a molecule Manybody can use.
@@ -339,9 +351,12 @@ impl eframe::App for DuelloApp {
                 self.twobody
                     .ui(ui, &self.structures, &self.conditions, &self.forcefield)
             }
-            Tab::Manybody => self
-                .manybody
-                .ui(ui, self.twobody.archive(), &self.conditions),
+            Tab::Manybody => self.manybody.ui(
+                ui,
+                self.twobody.scan(),
+                scanned_structure(&self.twobody, &self.structures),
+                &self.conditions,
+            ),
         }
         if self.poll_open() {
             ctx.request_repaint();
@@ -379,7 +394,7 @@ mod tests {
             model: Model::KimHummer,
             cg: CgPolicy::Single,
         };
-        let bytes = (saved.bundle(&saved.session(), None, None))
+        let bytes = (saved.bundle(&saved.session(), &Default::default()))
             .to_zip(&saved.extracts())
             .unwrap();
 
@@ -398,5 +413,35 @@ mod tests {
         assert_eq!(opened.forcefield, saved.forcefield);
         assert!(opened.twobody.archive().is_none());
         assert!(opened.tab == Tab::Onebody, "no scan to show");
+    }
+
+    /// A saved dynamic run reopens in Dynamics mode, showing the same
+    /// numbers and keeping its trajectory and inputs for the next save.
+    #[test]
+    fn a_dynamic_run_reopens_with_the_same_experimental_rows() {
+        use crate::manybody::dynamics::{experimental::rows, sample_record, Mode, Saved};
+        let mut record = sample_record();
+        record.spec.copies = 12;
+        let mut saved = DuelloApp::blank();
+        saved.manybody.show_opened(
+            None,
+            Some(Saved {
+                record: record.clone(),
+                trajectory: Some(vec![1, 2, 3]),
+            }),
+        );
+        let parts = saved.manybody.saved_parts();
+        let bytes = (saved.bundle(&saved.session(), &parts))
+            .to_zip(&saved.extracts())
+            .unwrap();
+
+        let mut opened = DuelloApp::blank();
+        opened.restore(Bundle::from_zip(&bytes).unwrap());
+        let dynamics = opened.manybody.dynamics();
+        assert_eq!(dynamics.mode(), Mode::Dynamics);
+        let shown = dynamics.shown().unwrap();
+        assert_eq!(rows(&shown.record().report), rows(&record.report));
+        assert_eq!(shown.trajectory(), Some(&[1u8, 2, 3][..]));
+        assert_eq!(dynamics.inputs().spec(1.0), record.spec);
     }
 }

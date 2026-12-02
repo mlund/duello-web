@@ -211,7 +211,7 @@ impl Quantity {
     /// As the pane shows it, with its unit; "–" when empty.
     pub fn text(&self) -> String {
         let Some(v) = self.value else {
-            return "–".into();
+            return crate::widgets::MISSING.into();
         };
         let number = match self.format {
             Format::Sci(d) => format!("{v:.d$e}"),
