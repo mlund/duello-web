@@ -1111,8 +1111,8 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "duello"
-version = "0.13.0"
-source = "git+https://github.com/mlund/duello.git?tag=v0.13.0#428698b0e95502d378afb5813dfa14f002c551e2"
+version = "0.14.0"
+source = "git+https://github.com/mlund/duello.git?tag=v0.14.0#70c7dae0731b378756ca020681b9eb5ac53e4aec"
 dependencies = [
  "anyhow",
  "approx",
@@ -1125,7 +1125,7 @@ dependencies = [
  "get-size",
  "glam 0.30.10",
  "hydrocrab",
- "icotable 0.3.0 (git+https://github.com/mlund/icotable.git?rev=da2c03e)",
+ "icotable 0.4.0",
  "iter_num_tools",
  "itertools 0.14.0",
  "itertools-num",
@@ -1152,7 +1152,7 @@ dependencies = [
 
 [[package]]
 name = "duello-web"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -1527,7 +1527,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1628,7 +1628,7 @@ dependencies = [
  "dyn-clone",
  "exmex",
  "flate2",
- "icotable 0.3.0 (git+https://github.com/mlund/icotable.git)",
+ "icotable 0.3.0",
  "interatomic",
  "itertools 0.10.5",
  "log",
@@ -2311,7 +2311,7 @@ dependencies = [
 [[package]]
 name = "icotable"
 version = "0.3.0"
-source = "git+https://github.com/mlund/icotable.git?rev=da2c03e#da2c03e15bf6fbfefd9ae51376ee7d1ddb34ad63"
+source = "git+https://github.com/mlund/icotable.git#68468f24956562ce131dc91769b5e0d9eae34bf9"
 dependencies = [
  "anyhow",
  "bincode",
@@ -2329,8 +2329,8 @@ dependencies = [
 
 [[package]]
 name = "icotable"
-version = "0.3.0"
-source = "git+https://github.com/mlund/icotable.git#68468f24956562ce131dc91769b5e0d9eae34bf9"
+version = "0.4.0"
+source = "git+https://github.com/mlund/icotable.git?rev=2cba994#2cba994f38ba71ed4f73d7c563022b243bfb4897"
 dependencies = [
  "anyhow",
  "bincode",
@@ -2495,7 +2495,7 @@ dependencies = [
 [[package]]
 name = "interatomic"
 version = "0.7.0"
-source = "git+https://github.com/mlund/interatomic.git#3475ec7f117b8b979c4b6e674499980dcf7a76f9"
+source = "git+https://github.com/mlund/interatomic.git#69dfaa1c56ef3cc3df516526d2e11b3d760a9d28"
 dependencies = [
  "bytemuck",
  "coulomb",
@@ -4407,7 +4407,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4848,7 +4848,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5735,7 +5735,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
