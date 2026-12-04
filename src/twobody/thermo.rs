@@ -50,6 +50,24 @@ mod tests {
     use crate::twobody::reference::Normaliser;
     use crate::twobody::summary::Facts;
 
+    // A glyph missing from every font draws nothing, so "B₂₂ʳᵉᶠ" read as B₂₂.
+    #[test]
+    fn every_row_has_its_glyphs() {
+        let mut archive = crate::test_archive::associating();
+        archive.bodies[1].multipole = Some(crate::test_archive::multipole());
+        let summary = Facts::of(&archive).summary(&Normaliser::Steric);
+        let ctx = egui::Context::default();
+        crate::app::install_fallback_font(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+        let font = egui::FontId::proportional(14.0);
+        let [a, b] = &summary.molecules;
+        let rows = summary.thermo.iter().chain(a).chain(b);
+        for text in rows.flat_map(|q| [q.label.clone(), q.text()]) {
+            assert!(ctx.fonts_mut(|f| f.has_glyphs(&font, &text)), "{text}");
+        }
+    }
+
     #[test]
     fn the_pane_renders_with_and_without_moments() {
         let mut archive = crate::test_archive::associating();

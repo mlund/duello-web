@@ -7,7 +7,7 @@ pub use std::time::Instant;
 pub use web_time::Instant;
 
 /// Wall time per UI frame spent stepping.
-const FRAME_BUDGET_MS: f64 = 30.0;
+pub const FRAME_BUDGET_MS: f64 = 30.0;
 
 /// Steps for the next frame, given that `steps` took since `start`. At most
 /// doubles, so one fast frame can't make the next one stall.

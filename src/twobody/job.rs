@@ -1,36 +1,36 @@
 //! One background scan, native thread or wasm task, so the main scan and a
 //! Solution scan start, stream and stop alike.
 
-use crate::compute::ComputeResult;
+use crate::compute::{ComputeResult, JobProgress, ScanOptions};
 use duello::archive::StructureFile;
-use duello::web_api::{GridSpec, ScanProgress, ScanSettings};
+use duello::web_api::ScanSettings;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 
 pub enum JobEvent {
-    /// One finished R-bin.
-    Progress(ScanProgress),
+    /// One finished R-bin, or contact slab.
+    Progress(JobProgress),
     /// The last event; the job is spent after it. Boxed: a scan is large.
     Done(anyhow::Result<Box<ComputeResult>>),
 }
 
 pub struct ScanJob {
     result: mpsc::Receiver<anyhow::Result<ComputeResult>>,
-    progress: mpsc::Receiver<ScanProgress>,
-    /// Checked after every R-bin. One per job, so a new job can't un-cancel an
+    progress: mpsc::Receiver<JobProgress>,
+    /// Checked after every R-bin and contact slab. One per job, so a new job can't un-cancel an
     /// abandoned one that has yet to reach its next R-bin.
     cancel: Arc<AtomicBool>,
 }
 
 impl ScanJob {
-    pub fn start(settings: ScanSettings, grid: Option<GridSpec>, pair: [StructureFile; 2]) -> Self {
+    pub fn start(settings: ScanSettings, options: ScanOptions, pair: [StructureFile; 2]) -> Self {
         let (result_tx, result) = mpsc::channel();
         let (progress_tx, progress) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
-        let on_progress = move |p: ScanProgress| {
+        let on_progress = move |p: JobProgress| {
             let _ = progress_tx.send(p);
             match stop.load(Ordering::Relaxed) {
                 true => ControlFlow::Break(()),
@@ -40,13 +40,13 @@ impl ScanJob {
 
         #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || {
-            let done = crate::compute::run_scan_blocking(settings, grid, pair, on_progress);
+            let done = crate::compute::run_scan_blocking(settings, options, pair, on_progress);
             let _ = result_tx.send(done);
         });
 
         #[cfg(target_arch = "wasm32")]
         wasm_bindgen_futures::spawn_local(async move {
-            let done = crate::compute::run_scan_async(settings, grid, pair, on_progress).await;
+            let done = crate::compute::run_scan_async(settings, options, pair, on_progress).await;
             let _ = result_tx.send(done);
         });
 

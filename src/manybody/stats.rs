@@ -209,6 +209,12 @@ fn system_rows(ui: &mut egui::Ui, info: RunInfo) {
             ),
         ],
     );
+    let c = info.contact;
+    if c.is_active() {
+        let tip = "Cosolute contact term added to every pair, −ε·C₃·A per contact \
+                   area A; fixed when the run started";
+        row(ui, "Cosolute contact", tip, |ui| ui.label(c.to_string()));
+    }
 }
 
 #[derive(Clone, Copy)]
