@@ -1111,8 +1111,8 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "duello"
-version = "0.14.0"
-source = "git+https://github.com/mlund/duello.git?rev=f612b0e#f612b0efe4b0ab143ce28258e9a34c852b90dbb3"
+version = "0.15.0"
+source = "git+https://github.com/mlund/duello.git?tag=v0.15.0#4562ae0287444aa0824aae27a443c73b90ca0c5e"
 dependencies = [
  "anyhow",
  "approx",
@@ -1144,7 +1144,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "voronota-ltr 0.8.0 (git+https://github.com/mlund/voronota-ltr?rev=0133630)",
+ "voronota-ltr 0.8.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "web-time",
  "wgpu",
  "yaml_serde",
@@ -1528,7 +1528,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4395,7 +4395,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4408,7 +4408,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4849,7 +4849,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5345,7 +5345,8 @@ dependencies = [
 [[package]]
 name = "voronota-ltr"
 version = "0.8.0"
-source = "git+https://github.com/mlund/voronota-ltr?rev=0133630#013363035ad039d64773567eedab9524a92cbd68"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ad83b110dd35e02dd7a7288ca74b7a42c1adc682cfc3958470d576728c4f79a"
 dependencies = [
  "bytemuck",
  "clap",
@@ -5751,7 +5752,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
