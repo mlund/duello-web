@@ -3,6 +3,7 @@
 
 use super::reference::{Normaliser, Reduced};
 use duello::archive::{CgBody, Multipole, ScanArchive};
+use duello::web_api::PmfPoint;
 use duello::{weight_at_sigma, Association, VirialCoeff};
 
 /// What the pane and a sweep's row need from a scan, without its table, so a
@@ -41,8 +42,14 @@ pub struct BodySummary {
 }
 
 impl Facts {
+    /// The scan's own PMF, as a sweep keeps it.
     pub fn of(archive: &ScanArchive) -> Self {
-        let virial = archive.virial.clone();
+        Self::with_pmf(archive, &archive.points, &archive.virial)
+    }
+
+    /// `points` and `virial` in place of the scan's, e.g. with a cosolute term.
+    pub fn with_pmf(archive: &ScanArchive, points: &[PmfPoint], virial: &VirialCoeff) -> Self {
+        let virial = virial.clone();
         let sigma = virial.sigma();
         let settings = &archive.settings;
         Self {
@@ -50,9 +57,9 @@ impl Facts {
             ionic_strength: settings.ionic_strength,
             temperature: settings.temperature,
             homodimer: settings.homo_dimer,
-            slope: VirialCoeff::temperature_slope(&archive.points, sigma),
-            association: Association::new(&virial, &archive.points),
-            weight_at_sigma: weight_at_sigma(&archive.points, sigma),
+            slope: VirialCoeff::temperature_slope(points, sigma),
+            association: Association::new(&virial, points),
+            weight_at_sigma: weight_at_sigma(points, sigma),
             bodies: archive.bodies.each_ref().map(BodySummary::of),
             virial,
         }
@@ -314,19 +321,18 @@ fn virial(f: &Facts, reduced: &Reduced) -> Vec<Quantity> {
         Quantity::new(
             Key::B2Star,
             "",
-            format!("{b2}* ({})", reduced.label),
+            format!("{b2}/B₂ʰˢ ({})", reduced.label),
             Some(reduced.b2_star),
         )
         .format(Format::Fixed(2))
         .tip(format!(
-            "Reduced: {b2} over B₂ʰˢ = {:.3e} Å³ ({}), set under Scan range. Below 1: \
+            "Reduced second virial coefficient, {b2}*: {b2} over B₂ʰˢ = {:.3e} Å³ ({}), set under Scan range. Below 1: \
                  attraction beyond that excluded volume. Display only: K_d and σ_eff keep \
                  the steric reference.",
             reduced.b2_hs, reduced.label
         )),
         Quantity::new(Key::B2Hs, "Å³", "B₂ʰˢ", Some(reduced.b2_hs))
-            .shown(Shown::CsvOnly)
-            .tip(format!("The normaliser of {b2}*: {}.", reduced.label)),
+            .tip(format!("The normaliser of {b2}/B₂ʰˢ: {}.", reduced.label)),
         Quantity::new(Key::B2Ref, "Å³", format!("{b2}ʳᵉᶠ"), Some(v.reference()))
             .tip(reference_tip(v)),
         Quantity::new(Key::SigmaEff, "Å", "σ_eff", Some(v.sigma_eff()))

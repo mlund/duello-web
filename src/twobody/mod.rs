@@ -1,3 +1,4 @@
+mod cosolute;
 mod curves;
 mod job;
 mod modes;
@@ -8,7 +9,7 @@ mod summary;
 mod sweep;
 mod thermo;
 mod vant_hoff;
-use crate::compute::{ComputeResult, ComputeStatus, Scan};
+use crate::compute::{ComputeResult, ComputeStatus, JobProgress, Scan};
 use crate::conditions::SolutionConditions;
 use crate::files::save_file;
 use crate::forcefield::ForceField;
@@ -18,12 +19,14 @@ use crate::transport::{Action, Phase, Transport};
 use crate::widgets::{pick, placeholder, row, section};
 use crate::windows;
 use anyhow::Context;
+use cosolute::Cosolute;
 use curves::{Curves, Shown};
 use duello::allatom::AllAtom;
 use duello::archive::{ScanArchive, StructureFile};
+use duello::contact::CosoluteContact;
 use duello::modes::export::atom_pair;
 use duello::web_api::ScanBackend;
-use duello::web_api::{ScanProgress, ScanSettings};
+use duello::web_api::ScanSettings;
 use duello::Subdivision;
 use job::{JobEvent, Retired, ScanJob};
 use modes::{ModeSave, ModesView};
@@ -79,6 +82,8 @@ pub struct TwobodyTab {
     revision: u64,
     /// Streamed while a scan runs, then replaced by the result's.
     curves: Option<Curves>,
+    /// ε and C₃ of the contact term, and the result's PMF with it.
+    cosolute: Cosolute,
     shown: Shown,
     modes: ModesView,
     error: Option<String>,
@@ -114,6 +119,7 @@ impl TwobodyTab {
             result: None,
             revision: 0,
             curves: None,
+            cosolute: Cosolute::default(),
             shown: Shown::default(),
             modes: ModesView::default(),
             error: None,
@@ -132,7 +138,16 @@ impl TwobodyTab {
     }
 
     pub fn scan(&self) -> Option<Scan<'_>> {
-        (self.result.as_ref()).map(|archive| Scan::new(archive, self.revision))
+        (self.result.as_ref()).map(|archive| Scan {
+            archive,
+            revision: self.revision,
+            contact: self.cosolute.contact(),
+        })
+    }
+
+    /// The contact term as shown, and saved in sessions.
+    pub fn cosolute(&self) -> CosoluteContact {
+        self.cosolute.contact()
     }
 
     /// Drains background channels; keeps repainting while a scan runs, since
@@ -148,8 +163,19 @@ impl TwobodyTab {
 
     /// Shows an opened session's scan, or none, with the panel set to the
     /// tabs' inputs it was saved with.
-    pub fn show_opened(&mut self, scan: Option<ScanArchive>, inputs: Option<&ScanSettings>) {
+    pub fn show_opened(
+        &mut self,
+        scan: Option<ScanArchive>,
+        inputs: Option<&ScanSettings>,
+        cosolute: CosoluteContact,
+    ) {
         self.error = None;
+        // Applied when the scan is installed below; its contact pass, if
+        // any, is what a rerun repeats.
+        self.cosolute = Cosolute::new(cosolute);
+        self.inputs.contact = (scan.as_ref())
+            .and_then(|s| s.contact.as_ref())
+            .map(|c| c.settings().clone());
         // A sweep belongs to the structures it ran on, which the session replaces.
         self.stop_sweep();
         self.solution = SolutionScan::default();
@@ -239,12 +265,13 @@ impl TwobodyTab {
                 Some(curves) => curves.ui(ui, &mut self.shown, is_dark),
                 None => placeholder(ui, "Load structures in Onebody and run a scan"),
             },
-            Pane::Thermodynamics => match &self.result {
-                Some(result) => {
-                    let summary = Facts::of(result).summary(&self.inputs.normaliser);
+            Pane::Thermodynamics => match (&self.result, self.cosolute.pmf()) {
+                (Some(result), Some(pmf)) => {
+                    let facts = Facts::with_pmf(result, &pmf.points, &pmf.virial);
+                    let summary = facts.summary(&self.inputs.normaliser);
                     thermo::thermodynamics(ui, &summary, result.settings.homo_dimer)
                 }
-                None => placeholder(ui, "Available once the scan finishes"),
+                _ => placeholder(ui, "Available once the scan finishes"),
             },
             Pane::SolutionScan => {
                 let normaliser = &self.inputs.normaliser;
@@ -322,6 +349,7 @@ impl TwobodyTab {
         ui.add_space(4.0);
 
         self.ui_angular_resolution(ui);
+        self.ui_cosolute(ui);
 
         ui.add_space(6.0);
 
@@ -359,6 +387,8 @@ impl TwobodyTab {
                         )
                         .on_hover_text("Points per pair-potential spline");
                         ui.end_row();
+
+                        self.ui_contact_scan(ui);
                     });
             });
 
@@ -434,12 +464,23 @@ impl TwobodyTab {
     /// Under the run row: the scan's progress, or why it can't start, then any error.
     fn ui_status(&self, ui: &mut egui::Ui, blocked: Option<&str>) {
         match (&self.status, blocked) {
-            (&ComputeStatus::Running { current_r, total_r }, _) => {
+            (
+                &ComputeStatus::Running {
+                    current_r,
+                    total_r,
+                    contact,
+                },
+                _,
+            ) => {
                 let progress = current_r as f32 / total_r as f32;
+                let (text, tip) = match contact {
+                    false => ("Step", "Separations scanned so far"),
+                    true => ("Contacts", "Contact-area slabs tabulated so far"),
+                };
                 ui.add(
-                    egui::ProgressBar::new(progress).text(format!("Step {current_r}/{total_r}")),
+                    egui::ProgressBar::new(progress).text(format!("{text} {current_r}/{total_r}")),
                 )
-                .on_hover_text("Separations scanned so far");
+                .on_hover_text(tip);
             }
             (ComputeStatus::Idle, Some(why)) => {
                 ui.weak(why);
@@ -611,11 +652,12 @@ impl TwobodyTab {
         self.status = ComputeStatus::Running {
             current_r: 0,
             total_r: 1,
+            contact: false,
         };
         // Empty until the first R-bin arrives; the plot then grows with the scan.
         self.curves = Some(Curves::new());
         let settings = self.inputs.settings(conditions, forcefield);
-        self.job = Some(ScanJob::start(settings, self.inputs.grid_choice(), pair));
+        self.job = Some(ScanJob::start(settings, self.inputs.options(), pair));
     }
 
     /// Drains the running scan's events. Called each frame.
@@ -640,14 +682,21 @@ impl TwobodyTab {
         }
     }
 
-    fn show_progress(&mut self, p: ScanProgress) {
-        self.status = ComputeStatus::Running {
-            current_r: p.done,
-            total_r: p.total,
+    fn show_progress(&mut self, progress: JobProgress) {
+        let (current_r, total_r, contact) = match progress {
+            JobProgress::Energies(p) => {
+                if let (Some(point), Some(curves)) = (p.point, &mut self.curves) {
+                    curves.push(point);
+                }
+                (p.done, p.total, false)
+            }
+            JobProgress::Contacts { done, total } => (done, total, true),
         };
-        if let (Some(point), Some(curves)) = (p.point, &mut self.curves) {
-            curves.push(point);
-        }
+        self.status = ComputeStatus::Running {
+            current_r,
+            total_r,
+            contact,
+        };
     }
 
     /// Ends a scan that won't deliver a result. Drops the partial curve, which would
@@ -711,7 +760,6 @@ impl TwobodyTab {
         if self.inputs.rmin_auto {
             self.inputs.rmin = result.settings.rmin;
         }
-        self.curves.get_or_insert_with(Curves::new).finish(&result);
         self.set_result(Some(result));
     }
 
@@ -721,6 +769,109 @@ impl TwobodyTab {
         self.result = result;
         self.revision += 1;
         self.modes.invalidate();
+        self.apply_cosolute(self.cosolute.contact());
+    }
+
+    /// Recomputes the shown PMF for `contact`; the curves follow, unless a
+    /// scan is streaming them.
+    fn apply_cosolute(&mut self, contact: CosoluteContact) {
+        if let Err(e) = self.cosolute.apply(contact, self.result.as_ref()) {
+            self.error = Some(format!("Cosolute contact: {e:#}"));
+        }
+        self.finish_curves();
+    }
+
+    fn finish_curves(&mut self) {
+        if let Some(pmf) = self.cosolute.pmf() {
+            self.curves.get_or_insert_with(Curves::new).finish(pmf);
+        }
+    }
+
+    /// ε and C₃, for a scan with a contact table.
+    fn ui_cosolute(&mut self, ui: &mut egui::Ui) {
+        let Some(result) = &self.result else { return };
+        if result.contact.is_none() {
+            return;
+        }
+        section(ui);
+        match self.cosolute.ui(ui, result) {
+            Ok(true) => self.finish_curves(),
+            Ok(false) => {}
+            Err(e) => self.error = Some(format!("Cosolute contact: {e:#}")),
+        }
+    }
+
+    /// Whether a scan also tabulates contact areas, and for which beads;
+    /// rows of the Advanced grid.
+    fn ui_contact_scan(&mut self, ui: &mut egui::Ui) {
+        let mut on = self.inputs.contact.is_some();
+        row(
+            ui,
+            "Contact areas",
+            "Also tabulate the contact area between selected beads at every pose, \
+             so a cosolute's contact free energy can be tuned after the scan",
+            |ui| ui.checkbox(&mut on, ""),
+        );
+        match (on, self.inputs.contact.is_some()) {
+            (true, false) => self.inputs.contact = Some(ScanInputs::default_contact()),
+            (false, true) => self.inputs.contact = None,
+            _ => {}
+        }
+        let Some(contact) = &mut self.inputs.contact else {
+            return;
+        };
+        // Code font, so the examples read as keywords to type.
+        let tip = |ui: &mut egui::Ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.label("A selection of atom kinds only, e.g. ");
+                ui.code("hydrophobic");
+                ui.label(" or ");
+                ui.code("atomtype LEU ILE VAL");
+            });
+        };
+        ui.label("Contact beads").on_hover_ui(tip);
+        (ui.text_edit_singleline(&mut contact.selection)).on_hover_ui(tip);
+        ui.end_row();
+        row(
+            ui,
+            "Probe radius",
+            "Solvent probe rolled over the beads to find contacts",
+            |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut contact.probe_radius)
+                        .speed(0.1)
+                        .range(0.1..=5.0)
+                        .suffix(" \u{00C5}"),
+                )
+            },
+        );
+        let vertices = self.inputs.subdivision.n_vertices(contact.max_ndiv);
+        row(
+            ui,
+            "Contact mesh",
+            &format!(
+                "Finest mesh level the areas are computed on ({vertices} vertices); finer \
+                 scan levels interpolate from it. Areas vary smoothly with orientation, \
+                 and each level up costs some 16× more."
+            ),
+            |ui| ui.add(egui::Slider::new(&mut contact.max_ndiv, 0..=4)),
+        );
+        row(
+            ui,
+            "Skip above",
+            "Poses with a pair energy above this get no contact area: their Boltzmann \
+             weight is nil unless the cosolute term pulls them down by about as much. \
+             Raise it if the cosolute panel warns so.",
+            |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut contact.skip_above)
+                        .speed(1.0)
+                        .range(5.0..=200.0)
+                        .suffix(" kT"),
+                )
+            },
+        );
     }
 
     /// Save failures only reach the log, as before the scan export existed.
@@ -861,8 +1012,10 @@ impl TwobodyTab {
     }
 
     fn download_csv(&self) {
-        let Some(result) = &self.result else { return };
-        let csv = duello::report::pmf_csv(&result.points);
+        let Some(pmf) = self.cosolute.pmf() else {
+            return;
+        };
+        let csv = duello::report::pmf_csv(&pmf.points);
         self.download_string(&csv, "pmf.csv");
     }
 }
@@ -886,7 +1039,7 @@ fn keeps_scanned(
 
 /// Warns that Onebody's `what` no longer matches the scan on screen.
 fn differs_from_scan(ui: &mut egui::Ui, why: &str, what: &str) {
-    ui.colored_label(egui::Color32::YELLOW, "Differs from the shown scan")
+    ui.colored_label(ui.visuals().warn_fg_color, "Differs from the shown scan")
         .on_hover_text(format!("{why}. Run a new scan to use the {what} above"));
 }
 
@@ -923,14 +1076,50 @@ mod tests {
     fn replacing_the_scan_changes_its_revision() {
         let mut tab = TwobodyTab::new();
         let revision = |tab: &TwobodyTab| tab.scan().map(|s| s.revision);
-        tab.show_opened(Some(crate::test_archive::archive()), None);
+        tab.show_opened(
+            Some(crate::test_archive::archive()),
+            None,
+            Default::default(),
+        );
         let first = revision(&tab);
-        tab.show_opened(Some(crate::test_archive::attractive()), None);
+        tab.show_opened(
+            Some(crate::test_archive::attractive()),
+            None,
+            Default::default(),
+        );
         let second = revision(&tab);
         assert_ne!(second, first, "another table, same settings");
-        tab.show_opened(None, None);
+        tab.show_opened(None, None, Default::default());
         assert!(tab.scan().is_none());
-        tab.show_opened(Some(crate::test_archive::attractive()), None);
+        tab.show_opened(
+            Some(crate::test_archive::attractive()),
+            None,
+            Default::default(),
+        );
         assert_ne!(revision(&tab), second, "the same scan, reloaded");
+    }
+
+    // A session reopens with its cosolute applied to what every pane shows,
+    // and runs started from the scan carry it.
+    #[test]
+    fn an_opened_cosolute_reaches_curves_and_runs() {
+        use crate::test_archive::{archive, with_contact};
+        let scan = with_contact(archive());
+        let scanned = scan.virial.b2();
+        let cosolute = CosoluteContact::new(0.05, 1.0).unwrap();
+        let mut tab = TwobodyTab::new();
+        tab.show_opened(Some(scan), None, cosolute);
+        assert_eq!(tab.scan().unwrap().contact, cosolute);
+        let shown = tab.cosolute.pmf().unwrap();
+        assert!(shown.virial.b2() < scanned);
+        let curves = tab.curves.as_ref().unwrap();
+        let b2 = shown.virial.b2();
+        assert!(curves
+            .final_b2()
+            .is_some_and(|c| (c - b2).abs() < 1e-9 * b2.abs()));
+        assert!(
+            tab.inputs.contact.is_some(),
+            "a rerun repeats the contact pass"
+        );
     }
 }

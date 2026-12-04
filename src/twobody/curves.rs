@@ -1,7 +1,7 @@
 //! The Free energy window: curves against R, streamed while a scan runs.
 
+use super::cosolute::Pmf;
 use crate::widgets::{curve_color, curve_legend, pick, refit};
-use duello::archive::ScanArchive;
 use duello::web_api::PmfPoint;
 use duello::VirialCoeff;
 use egui_plot::{Line, MarkerShape, Plot, PlotBounds, PlotPoint, Points};
@@ -148,13 +148,19 @@ impl Curves {
     }
 
     /// Replaces the streamed curves with the finished scan's, which also gives B₂₂(R).
-    pub fn finish(&mut self, archive: &ScanArchive) {
+    pub fn finish(&mut self, pmf: &Pmf) {
         *self = Self::new();
-        archive.points.iter().for_each(|&p| self.push(p));
-        let sigma = archive.virial.sigma();
-        self.b2 = plot_points(VirialCoeff::running(&archive.points, sigma));
-        self.b2_start = plot_points(VirialCoeff::by_start(&archive.points, sigma));
+        pmf.points.iter().for_each(|&p| self.push(p));
+        let sigma = pmf.virial.sigma();
+        self.b2 = plot_points(VirialCoeff::running(&pmf.points, sigma));
+        self.b2_start = plot_points(VirialCoeff::by_start(&pmf.points, sigma));
         self.finished = true;
+    }
+
+    /// B₂₂(R) at the last R, which is B₂₂.
+    #[cfg(test)]
+    pub fn final_b2(&self) -> Option<f64> {
+        self.b2.last().map(|p| p.y)
     }
 
     /// A picker over the curves, then the picked one's plot.
@@ -204,7 +210,8 @@ impl Curves {
             return None;
         }
         let series: Vec<&[PlotPoint]> = self.series(shown).iter().map(|s| s.1).collect();
-        fit_bounds(&self.free_energy, &series, WALL)
+        let energies = shown == Shown::FreeEnergy;
+        fit_bounds(&self.free_energy, &series, WALL, energies)
     }
 
     fn series(&self, shown: Shown) -> Vec<Series<'_>> {
@@ -230,14 +237,28 @@ fn plot_points(xy: Vec<(f64, f64)>) -> Vec<PlotPoint> {
 
 /// Axes from the first R where w(R) < `wall` to the last R, so the steep
 /// contact wall doesn't squash the well; y spans every series in that range.
-fn fit_bounds(free_energy: &[PlotPoint], series: &[&[PlotPoint]], wall: f64) -> Option<PlotBounds> {
+/// `energies` (kT) are also cut at `wall` above and below w's range: ⟨U⟩
+/// and −TS still carry the clashes there that the Boltzmann weight drops from w.
+fn fit_bounds(
+    free_energy: &[PlotPoint],
+    series: &[&[PlotPoint]],
+    wall: f64,
+    energies: bool,
+) -> Option<PlotBounds> {
     let from = free_energy.iter().find(|p| p.y < wall)?.x;
     let to = free_energy.last()?.x;
+    let in_range = |p: &&PlotPoint| (from..=to).contains(&p.x) && p.y.is_finite();
+    let w_low = (free_energy.iter().filter(in_range)).fold(f64::INFINITY, |l, p| l.min(p.y));
+    let band = match energies {
+        true => w_low - wall..=wall,
+        false => f64::NEG_INFINITY..=f64::INFINITY,
+    };
     let ys = series
         .iter()
         .flat_map(|s| s.iter())
-        .filter(|p| (from..=to).contains(&p.x) && p.y.is_finite())
-        .map(|p| p.y);
+        .filter(in_range)
+        .map(|p| p.y)
+        .filter(|y| band.contains(y));
     let (low, high) = ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), y| {
         (l.min(y), h.max(y))
     });
@@ -269,7 +290,7 @@ mod tests {
         archive.points.iter().for_each(|&p| curves.push(p));
         assert!(curves.b2.is_empty());
 
-        curves.finish(&archive);
+        curves.finish(&Pmf::scanned(&archive));
         let last = curves.b2.last().expect("a point per R ≥ σ").y;
         assert!((last - archive.virial.b2()).abs() < 1e-9 * archive.virial.b2().abs());
     }
@@ -282,7 +303,7 @@ mod tests {
     #[test]
     fn axes_start_below_the_wall() {
         let w = points(&[(10.0, 50.0), (11.0, 5.0), (12.0, -2.0), (13.0, 0.0)]);
-        let bounds = fit_bounds(&w, &[&w], 10.0).expect("w dips below the wall");
+        let bounds = fit_bounds(&w, &[&w], 10.0, true).expect("w dips below the wall");
         assert_eq!([bounds.min()[0], bounds.max()[0]], [11.0, 13.0]);
         let [low, high] = [bounds.min()[1], bounds.max()[1]];
         assert!(
@@ -291,14 +312,33 @@ mod tests {
         );
     }
 
+    // ⟨U⟩ at the first R below the wall can be hundreds of kT: clashing
+    // orientations dominate a plain mean but not w. Energies are cut to
+    // within the wall of w's range, here −2 − 10 … 10 kT.
+    #[test]
+    fn energies_are_cut_at_the_wall_too() {
+        let mut curves = Curves::new();
+        curves.finished = true;
+        curves.free_energy = points(&[(10.0, 50.0), (11.0, 5.0), (12.0, -2.0), (13.0, 0.0)]);
+        curves.mean_energy = points(&[(10.0, 900.0), (11.0, 150.0), (12.0, -6.0), (13.0, 0.0)]);
+        curves.entropy = points(&[(10.0, -850.0), (11.0, -145.0), (12.0, 4.0), (13.0, 0.0)]);
+        let bounds = curves.bounds(Shown::FreeEnergy).unwrap();
+        let [low, high] = [bounds.min()[1], bounds.max()[1]];
+        let pad = 0.05 * (5.0 + 6.0);
+        assert!(
+            (low - (-6.0 - pad)).abs() < 1e-12 && (high - (5.0 + pad)).abs() < 1e-12,
+            "{low} {high}"
+        );
+    }
+
     /// Nothing to cut, or nothing to show: leave the axes to auto-fit.
     #[test]
     fn no_fit_without_a_well_or_data() {
         let wall = points(&[(10.0, 50.0), (11.0, 20.0)]);
-        assert!(fit_bounds(&wall, &[&wall], 10.0).is_none());
+        assert!(fit_bounds(&wall, &[&wall], 10.0, true).is_none());
         let w = points(&[(10.0, 50.0), (11.0, 5.0)]);
         assert!(
-            fit_bounds(&w, &[&[]], 10.0).is_none(),
+            fit_bounds(&w, &[&[]], 10.0, true).is_none(),
             "B₂₂ before the scan ends"
         );
     }
@@ -326,7 +366,7 @@ mod tests {
             curves.bounds(Shown::FreeEnergy).is_none(),
             "still streaming"
         );
-        curves.finish(&archive);
+        curves.finish(&Pmf::scanned(&archive));
         assert!(curves.bounds(Shown::B2Start).is_none());
     }
 
@@ -334,9 +374,9 @@ mod tests {
     #[test]
     fn degenerate_ranges_are_not_fitted() {
         let last_only = points(&[(10.0, 50.0), (11.0, 0.0)]);
-        assert!(fit_bounds(&last_only, &[&last_only], 10.0).is_none());
+        assert!(fit_bounds(&last_only, &[&last_only], 10.0, true).is_none());
         let flat = points(&[(10.0, 0.0), (11.0, 0.0)]);
-        assert!(fit_bounds(&flat, &[&flat], 10.0).is_none());
+        assert!(fit_bounds(&flat, &[&flat], 10.0, true).is_none());
     }
 
     #[test]

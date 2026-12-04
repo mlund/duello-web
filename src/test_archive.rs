@@ -35,7 +35,33 @@ fn with_floor(floor: f64) -> ScanArchive {
         points,
         virial,
         topology_yaml: String::new(),
+        contact: None,
     }
+}
+
+/// `archive` with contact areas between all beads, tabulated as a scan would.
+pub fn with_contact(mut archive: ScanArchive) -> ScanArchive {
+    let yaml =
+        "atoms:\n  - {name: LYS, mass: 1.0, sigma: 4.0}\n  - {name: GLU, mass: 1.0, sigma: 4.0}\n";
+    let mut topology = faunus::topology::Topology::from_str_partial(yaml).expect("two kinds");
+    topology.finalize_atoms().expect("two kinds");
+    let kinds = topology.atomkinds();
+    let structure = |b: &CgBody| duello::structure::Structure {
+        pos: b.positions.iter().map(|&p| p.into()).collect(),
+        masses: b.masses.clone(),
+        charges: b.charges.clone(),
+        radii: b.radii.clone(),
+        atom_ids: (b.kinds.iter())
+            .map(|k| kinds.iter().position(|a| a.name() == k).expect("listed"))
+            .collect(),
+    };
+    let [a, b] = archive.bodies.each_ref().map(structure);
+    let settings = duello::contact::ContactSettings {
+        selection: "all".into(),
+        ..Default::default()
+    };
+    (archive.tabulate_contact(&settings, [&a, &b], kinds, None)).expect("valid selection");
+    archive
 }
 
 fn settings() -> ScanSettings {

@@ -39,7 +39,7 @@ enum Tab {
 /// egui's bundled fonts lack math glyphs such as ⟨⟩ and ⁻¹, which then show
 /// as boxes. A DejaVu Sans subset (Latin, Greek, scripts, arrows, math;
 /// license in assets/) fills the gaps without changing the default look.
-fn install_fallback_font(ctx: &egui::Context) {
+pub(crate) fn install_fallback_font(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "dejavu".into(),
@@ -94,6 +94,7 @@ impl DuelloApp {
             scanned,
             estimate: self.conditions.estimate,
             run: Some(self.manybody.spec(self.conditions.protein_molarity())),
+            contact: self.twobody.cosolute(),
         }
     }
 
@@ -170,6 +171,7 @@ impl DuelloApp {
             scanned,
             estimate,
             run,
+            contact,
         } = session;
         let from_cli = inputs.is_none();
         self.tab = if scan.is_some() {
@@ -178,7 +180,7 @@ impl DuelloApp {
             Tab::Onebody
         };
         let inputs = inputs.or_else(|| scan.as_ref().map(|s| s.settings.clone()));
-        self.twobody.show_opened(scan, inputs.as_ref());
+        self.twobody.show_opened(scan, inputs.as_ref(), contact);
         if let Some(inputs) = &inputs {
             let molarity = run.as_ref().map(|r| r.molarity);
             self.conditions.restore(inputs, estimate, molarity);

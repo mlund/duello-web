@@ -1,6 +1,8 @@
+use crate::compute::ScanOptions;
 use crate::conditions::SolutionConditions;
 use crate::forcefield::ForceField;
 use crate::twobody::Normaliser;
+use duello::contact::ContactSettings;
 use duello::web_api::{GridSpec, ScanBackend, ScanSettings};
 use duello::Subdivision;
 
@@ -26,6 +28,8 @@ pub struct ScanInputs {
     pub grid: GridSpec,
     /// B₂ʰˢ for B₂*; display only, so not a scan setting.
     pub normaliser: Normaliser,
+    /// `Some` also tabulates contact areas, for a cosolute term set after the scan.
+    pub contact: Option<ContactSettings>,
 }
 
 impl ScanInputs {
@@ -57,6 +61,23 @@ impl ScanInputs {
     /// The backend to request: `None` sums exact pairs.
     pub fn grid_choice(&self) -> Option<GridSpec> {
         self.use_grid.then_some(self.grid)
+    }
+
+    /// What the main scan requests beyond its settings.
+    pub fn options(&self) -> ScanOptions {
+        ScanOptions {
+            grid: self.grid_choice(),
+            contact: self.contact.clone(),
+        }
+    }
+
+    /// The contact pass a scan would run with the box ticked: what an opened
+    /// scan used, else a coarse default that keeps the pass to seconds.
+    pub fn default_contact() -> ContactSettings {
+        ContactSettings {
+            max_ndiv: 1,
+            ..Default::default()
+        }
     }
 
     /// Match the backend an opened scan was made with. Sessions save only the
@@ -99,6 +120,7 @@ impl Default for ScanInputs {
             use_grid: true,
             grid: GridSpec::default(),
             normaliser: Normaliser::default(),
+            contact: None,
         }
     }
 }

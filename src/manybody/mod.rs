@@ -17,6 +17,7 @@ use crate::widgets::{grid, placeholder, set_in_onebody, Overridable};
 use crate::windows;
 use duello::archive::ScanArchive;
 use duello::archive::StructureFile;
+use duello::contact::CosoluteContact;
 use duello::nbody::{
     box_length, Device, HsyFluid, MsaOverrides, NBodyRun, Progress, RunRecord, RunSpec, Scattering,
     Stage, RESIDUE_FORM_FACTORS,
@@ -116,6 +117,7 @@ struct RunInfo {
     detailed: bool,
     tune_steps: bool,
     record_trajectory: bool,
+    contact: CosoluteContact,
 }
 
 impl RunInfo {
@@ -129,8 +131,26 @@ impl RunInfo {
             detailed: !spec.centres_only,
             tune_steps: spec.tune_steps,
             record_trajectory: spec.record_trajectory,
+            contact: spec.contact,
         }
     }
+}
+
+/// Why the shown run's cosolute term isn't Twobody's `shown` one; only ε·C₃
+/// enters the energy.
+fn cosolute_note(run: CosoluteContact, shown: CosoluteContact) -> Option<String> {
+    if run.energy_per_area() == shown.energy_per_area() {
+        return None;
+    }
+    let term = |c: CosoluteContact| match c.is_active() {
+        true => c.to_string(),
+        false => "none".into(),
+    };
+    Some(format!(
+        "This run's cosolute contact term is {}; Twobody's is now {}. Run again to use it.",
+        term(run),
+        term(shown)
+    ))
 }
 
 impl Default for ManybodyTab {
@@ -471,6 +491,17 @@ impl ManybodyTab {
         self.ui_status_line(ui, phase, blocked, molarity);
         if let Some(e) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, e);
+        }
+        let run_term = self.run_info.map(|info| info.contact);
+        if let Some(note) = run_term
+            .zip(scan)
+            .and_then(|(r, s)| cosolute_note(r, s.contact))
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Cosolute term differs from Twobody",
+            )
+            .on_hover_text(note);
         }
         if self.dynamics.mode() == Mode::Dynamics {
             self.dynamics.ui_progress(ui);
@@ -881,6 +912,7 @@ impl ManybodyTab {
         // The last results stay shown and saved until `launch` replaces them,
         // so a failed start keeps them.
         let mut spec = self.run_spec(molarity);
+        spec.contact = scan.contact;
         self.gpu_note = None;
         self.error = None;
         let handover = match self.dynamics.mode() {
@@ -1174,6 +1206,18 @@ pub(crate) fn spawn<T: 'static>(future: impl Future<Output = T> + 'static) -> mp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Only ε·C₃ enters the energy, so another split of the same product is
+    // the same run; any other product, including off, is not.
+    #[test]
+    fn a_note_only_when_the_term_differs() {
+        let c = |eps, c3| CosoluteContact::new(eps, c3).unwrap();
+        assert!(cosolute_note(c(0.02, 1.0), c(0.04, 0.5)).is_none());
+        assert!(cosolute_note(c(0.0, 1.0), c(0.05, 0.0)).is_none());
+        let note = cosolute_note(c(0.02, 1.0), c(0.0, 1.0)).expect("turned off since");
+        assert!(note.contains("0.02"), "{note}");
+        assert!(cosolute_note(c(0.0, 1.0), c(0.02, 1.0)).is_some());
+    }
 
     /// A saved session's inputs must come back as the same run.
     #[test]

@@ -6,6 +6,7 @@ use super::reference::Normaliser;
 use super::summary::{b2_symbol, Key, Summary};
 use super::sweep::{curve, vant_hoff, Sweep, SweepPoints, Variable, POINTS};
 use super::vant_hoff::VantHoff;
+use crate::compute::{JobProgress, ScanOptions};
 use crate::transport::{Action, Phase, Transport};
 use crate::widgets::{curve_color, curve_legend, grid, log_scaled, pick, placeholder, refit, row};
 use duello::archive::StructureFile;
@@ -383,15 +384,25 @@ impl Run {
     /// Starts the next point's scan, or ends the run when all are done.
     fn next(&mut self) {
         self.progress = 0.0;
-        self.job = (self.points.next())
-            .map(|(_, settings)| ScanJob::start(settings, self.grid, self.pair.clone()));
+        self.job = (self.points.next()).map(|(_, settings)| {
+            // The sweep's B₂ is the pair potential's alone, without a cosolute.
+            let options = ScanOptions {
+                grid: self.grid,
+                contact: None,
+            };
+            ScanJob::start(settings, options, self.pair.clone())
+        });
     }
 
     fn poll(&mut self) -> anyhow::Result<()> {
         let Some(job) = &self.job else { return Ok(()) };
         for event in job.poll() {
             match event {
-                JobEvent::Progress(p) => self.progress = p.done as f32 / p.total.max(1) as f32,
+                // Sweeps request no contact pass.
+                JobEvent::Progress(JobProgress::Energies(p)) => {
+                    self.progress = p.done as f32 / p.total.max(1) as f32
+                }
+                JobEvent::Progress(JobProgress::Contacts { .. }) => {}
                 JobEvent::Done(done) => {
                     self.points.push(&*done?)?;
                     self.next();
@@ -459,7 +470,7 @@ fn hover(variable: Variable, b2: &str, (x, s): &(f64, Summary)) -> String {
     let value = |k| s.value(k).unwrap_or(f64::NAN);
     let kd = (s.value(Key::Kd)).map_or(String::new(), |kd| format!("\nK_d = {kd:.3e} M"));
     format!(
-        "{} = {x:.2}{}\n{b2} = {:.3e} Å³\n{b2}* = {:.2}{kd}",
+        "{} = {x:.2}{}\n{b2} = {:.3e} Å³\n{b2}/B₂ʰˢ = {:.2}{kd}",
         variable.label(),
         variable.unit(),
         value(Key::B2),

@@ -344,7 +344,10 @@ impl Dynamics {
         millimolar: f64,
         n_bodies: usize,
     ) -> Result<Handover, String> {
-        let spec = self.inputs.spec(millimolar);
+        let spec = DynamicSpec {
+            contact: scan.contact,
+            ..self.inputs.spec(millimolar)
+        };
         let preview = Preview::refresh(&mut self.preview, scan, structure, &spec);
         let reference = preview.reference.clone().map_err(|e| e.to_string())?;
         if let Some(upload) = self.upload_check(scan, n_bodies) {
