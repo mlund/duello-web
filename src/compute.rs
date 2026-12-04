@@ -91,13 +91,14 @@ pub fn run_scan_blocking(
     let energies = |p| progress(JobProgress::Energies(p));
     let request = build_request(settings, options, pair);
     let mut scan = duello::web_api::run_scan(request, Some(&energies))?;
-    while step_contacts(&mut scan, &progress)? {}
+    while pollster::block_on(step_contacts(&mut scan, &progress))? {}
     scan.finish()
 }
 
-/// Run the full scan pipeline asynchronously (for WASM). The contact pass
-/// yields to the browser between short bursts, so the page repaints and Stop
-/// gets through.
+/// Run the full scan pipeline asynchronously (for WASM). A GPU contact step
+/// yields to the browser while it waits for its results; the CPU fallback
+/// yields between short bursts. Either way the page repaints and Stop gets
+/// through.
 #[cfg(target_arch = "wasm32")]
 pub async fn run_scan_async(
     settings: ScanSettings,
@@ -109,7 +110,7 @@ pub async fn run_scan_async(
     let request = build_request(settings, options, pair);
     let mut scan = duello::web_api::run_scan_async(request, Some(&energies)).await?;
     let mut burst = crate::budget::Instant::now();
-    while step_contacts(&mut scan, &progress)? {
+    while step_contacts(&mut scan, &progress).await? {
         if burst.elapsed().as_secs_f64() * 1e3 > crate::budget::FRAME_BUDGET_MS {
             next_task().await;
             burst = crate::budget::Instant::now();
@@ -118,12 +119,12 @@ pub async fn run_scan_async(
     scan.finish()
 }
 
-/// A few more poses of `scan`'s contact pass, if any are left; reports them.
-fn step_contacts(
+/// More poses of `scan`'s contact pass, if any are left; reports them.
+async fn step_contacts(
     scan: &mut WebScan,
     progress: impl Fn(JobProgress) -> ControlFlow<()>,
 ) -> anyhow::Result<bool> {
-    let Some((done, total)) = scan.step()? else {
+    let Some((done, total)) = scan.step().await? else {
         return Ok(false);
     };
     let report = progress(JobProgress::Contacts { done, total });
