@@ -1112,7 +1112,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 [[package]]
 name = "duello"
 version = "0.14.0"
-source = "git+https://github.com/mlund/duello.git?rev=73f7ce9#73f7ce918275996cf00c82798f700cf68a1410e1"
+source = "git+https://github.com/mlund/duello.git?rev=f612b0e#f612b0efe4b0ab143ce28258e9a34c852b90dbb3"
 dependencies = [
  "anyhow",
  "approx",
@@ -1144,7 +1144,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "voronota-ltr 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "voronota-ltr 0.8.0 (git+https://github.com/mlund/voronota-ltr?rev=0133630)",
  "web-time",
  "wgpu",
  "yaml_serde",
@@ -1528,7 +1528,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1646,7 +1646,7 @@ dependencies = [
  "unordered-pair",
  "validator",
  "vergen-gitcl",
- "voronota-ltr 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "voronota-ltr 0.7.1",
  "web-time",
  "yaml_serde",
 ]
@@ -3899,7 +3899,7 @@ dependencies = [
  "rayon",
  "serde",
  "thiserror 2.0.21",
- "voronota-ltr 0.7.1 (git+https://github.com/mlund/voronota-ltr)",
+ "voronota-ltr 0.8.0 (git+https://github.com/mlund/voronota-ltr)",
  "wgpu",
  "yaml_serde",
 ]
@@ -4395,7 +4395,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4408,7 +4408,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4849,7 +4849,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5344,8 +5344,23 @@ dependencies = [
 
 [[package]]
 name = "voronota-ltr"
-version = "0.7.1"
-source = "git+https://github.com/mlund/voronota-ltr#c14b147062191e8e964c6d158863f386b0eb51db"
+version = "0.8.0"
+source = "git+https://github.com/mlund/voronota-ltr?rev=0133630#013363035ad039d64773567eedab9524a92cbd68"
+dependencies = [
+ "bytemuck",
+ "clap",
+ "env_logger",
+ "futures-channel",
+ "log",
+ "nalgebra 0.34.2",
+ "rayon",
+ "wgpu",
+]
+
+[[package]]
+name = "voronota-ltr"
+version = "0.8.0"
+source = "git+https://github.com/mlund/voronota-ltr#013363035ad039d64773567eedab9524a92cbd68"
 dependencies = [
  "clap",
  "env_logger",
@@ -5736,7 +5751,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
