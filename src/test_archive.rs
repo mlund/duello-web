@@ -144,3 +144,26 @@ pub fn associating() -> ScanArchive {
         .with_reference(archive.virial.b2() + 500.0);
     archive
 }
+
+/// The attractive table on two tripeptide bodies, coarse-grained as a scan
+/// would, so the modes have real all-atom dimers.
+pub fn tripeptide_pair() -> (ScanArchive, [duello::allatom::AllAtom; 2]) {
+    use duello::system::{CgOptions, PairSpec, PairSystem, Source};
+    use faunus::interatomic::coulomb::{Medium, Salt};
+    let pdb = crate::onebody::tests::tripeptide();
+    let system = PairSystem::load(PairSpec {
+        a: Source::PdbBytes(&pdb),
+        b: None,
+        top: None,
+        chains: [&[], &[]],
+        cg: CgOptions::default(),
+        medium: &Medium::salt_water(298.15, Salt::SodiumChloride, 0.1),
+    })
+    .expect("a tripeptide");
+    let body = CgBody::new(&system.ref_a, system.topology.atomkinds());
+    let mut archive = attractive();
+    archive.bodies = [body.clone(), body];
+    let inputs = [(pdb.as_slice(), &[][..]); 2];
+    let atoms = duello::modes::export::atom_pair(inputs, &archive).expect("the scanned bodies");
+    (archive, atoms)
+}
