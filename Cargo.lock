@@ -1111,8 +1111,8 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "duello"
-version = "0.15.0"
-source = "git+https://github.com/mlund/duello.git?rev=93a9b6a#93a9b6a6a80fa4ea097391a3320ab1217f9ca1a9"
+version = "0.16.0"
+source = "git+https://github.com/mlund/duello.git?tag=v0.16.0#9dce26e44eb9a753bcd85554ff180a42b2417112"
 dependencies = [
  "anyhow",
  "approx",
