@@ -182,13 +182,24 @@ fn coverage(modes: &Modes) -> String {
     let noun = if n == 1 { "mode" } else { "modes" };
     let ka = modes.association.map_or(String::new(), |_| {
         let ka: f64 = modes.modes.iter().filter_map(|m| m.association_share).sum();
-        format!(" ({:.0}% of K_a)", 100.0 * ka)
+        format!(" ({} of K_a)", percent(ka))
     });
     format!(
-        "Explains {:.0}% of the attraction{ka} in {n} {noun} (RMSD {} Å)",
-        100.0 * share,
+        "Explains {} of the attraction{ka} in {n} {noun} (RMSD {} Å)",
+        percent(share),
         spec().rmsd
     )
+}
+
+/// `fraction` as a percentage; a decimal below 10 %, as diffuse attraction
+/// spreads over modes that would all read 0 %.
+fn percent(fraction: f64) -> String {
+    let p = 100.0 * fraction;
+    if p.abs() < 9.95 {
+        format!("{p:.1}%")
+    } else {
+        format!("{p:.0}%")
+    }
 }
 
 fn picker(ui: &mut egui::Ui, modes: &[BindingMode], picked: &mut usize) {
@@ -219,13 +230,13 @@ fn picker(ui: &mut egui::Ui, modes: &[BindingMode], picked: &mut usize) {
 fn label(k: usize, mode: &BindingMode) -> String {
     let ka = mode
         .association_share
-        .map_or(String::new(), |s| format!(" · {:.0}% of K_a", 100.0 * s));
+        .map_or(String::new(), |s| format!(" · {} of K_a", percent(s)));
     let n = mode.n_poses;
     let noun = if n == 1 { "pose" } else { "poses" };
     format!(
-        "#{}  {:.0}% of attraction{ka} · {n} {noun} · U {:.1} kT · R {:.1} Å",
+        "#{}  {} of attraction{ka} · {n} {noun} · U {:.1} kT · R {:.1} Å",
         k + 1,
-        100.0 * mode.share,
+        percent(mode.share),
         mode.pose.energy,
         mode.pose.r
     )
@@ -358,6 +369,20 @@ mod tests {
             modes.modes[0].n_poses
         );
         assert!(first.starts_with(&poses), "{first}");
+    }
+
+    /// Diffuse attraction leaves every mode below 1 %, which whole percent
+    /// would show as 0.
+    #[test]
+    fn small_shares_keep_a_decimal() {
+        let mut modes = two_modes(true);
+        (modes.modes[0].share, modes.modes[0].association_share) = (0.0018, Some(0.093));
+        let first = label(0, &modes.modes[0]);
+        assert!(
+            first.starts_with("#1  0.2% of attraction · 9.3% of K_a · "),
+            "{first}"
+        );
+        assert!(coverage(&modes).starts_with("Explains 45% of the attraction (64% of K_a)"));
     }
 
     #[test]
