@@ -235,6 +235,7 @@ impl TwobodyTab {
             sweep_blocked: self.sweep_blocker(structures),
             all_atom: self.has_scanned_structures(structures),
         };
+        self.advance_dimers(structures, ui.ctx());
         egui::CentralPanel::default().show(ui, |ui| self.ui_windows(ui, &context));
         if let Some(action) = self.mode_save.take() {
             self.save_modes(action, structures);
@@ -936,8 +937,9 @@ impl TwobodyTab {
             return;
         }
         let all_atom = self.has_scanned_structures(structures);
+        let pending = self.modes.diffusion_pending();
         for save in ModeSave::all(self.modes.picked()) {
-            if save.button(ui, all_atom) {
+            if save.button(ui, all_atom, pending) {
                 self.save_modes(save, structures);
             }
         }
@@ -953,10 +955,14 @@ impl TwobodyTab {
     fn save_modes(&mut self, action: ModeSave, structures: &Structures) {
         let Some(archive) = &self.result else { return };
         let atoms = match action {
-            ModeSave::AllAtom => match self.scanned_atoms(structures, archive) {
-                Ok(atoms) => Some(atoms),
-                Err(e) => return self.error = Some(format!("No all-atom binding modes: {e:#}")),
-            },
+            ModeSave::AllAtom => {
+                match scanned_atoms_of(self.scanned(structures), structures, archive) {
+                    Ok(atoms) => Some(atoms),
+                    Err(e) => {
+                        return self.error = Some(format!("No all-atom binding modes: {e:#}"))
+                    }
+                }
+            }
             _ => None,
         };
         let export = self.modes.export(archive, atoms);
@@ -966,20 +972,13 @@ impl TwobodyTab {
         }
     }
 
-    /// The scanned structures as all-atom bodies, if still loaded as scanned.
-    fn scanned_atoms(
-        &self,
-        structures: &Structures,
-        archive: &ScanArchive,
-    ) -> anyhow::Result<[AllAtom; 2]> {
-        let ids = (self.scanned(structures)).context(modes::NEEDS_STRUCTURES)?;
-        let [Some(a), Some(b)] = ids.map(|id| structures.get(id)) else {
-            anyhow::bail!("a scanned structure was removed");
-        };
-        atom_pair(
-            [a, b].map(|f| (f.contents.as_slice(), f.chains.as_slice())),
-            archive,
-        )
+    /// Binding modes' dimer diffusion, one solve per frame whether or not
+    /// its pane is open; the structures are parsed only when it starts.
+    fn advance_dimers(&mut self, structures: &Structures, ctx: &egui::Context) {
+        let ids = self.scanned(structures);
+        let Some(archive) = &self.result else { return };
+        let atoms = || scanned_atoms_of(ids, structures, archive);
+        self.modes.advance(archive, ids.is_some(), atoms, ctx);
     }
 
     fn export_sweep(&self, ui: &mut egui::Ui) {
@@ -1018,6 +1017,23 @@ impl TwobodyTab {
         let csv = duello::report::pmf_csv(&pmf.points);
         self.download_string(&csv, "pmf.csv");
     }
+}
+
+/// The structures `ids` as all-atom bodies of `archive`; free of the tab, so
+/// it can be lent while the tab's panes are borrowed.
+fn scanned_atoms_of(
+    ids: Option<[StructureId; 2]>,
+    structures: &Structures,
+    archive: &ScanArchive,
+) -> anyhow::Result<[AllAtom; 2]> {
+    let ids = ids.context(modes::NEEDS_STRUCTURES)?;
+    let [Some(a), Some(b)] = ids.map(|id| structures.get(id)) else {
+        anyhow::bail!("a scanned structure was removed");
+    };
+    atom_pair(
+        [a, b].map(|f| (f.contents.as_slice(), f.chains.as_slice())),
+        archive,
+    )
 }
 
 /// What every pane may need this frame, gathered before the windows borrow the tab.
