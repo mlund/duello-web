@@ -5,6 +5,7 @@ use crate::viewer::{charge_color, Rgba, Scene, Sphere, Viewer};
 use crate::widgets::placeholder;
 use duello::allatom::AllAtom;
 use duello::archive::{CgBody, ScanArchive};
+use duello::contact::CosoluteContact;
 use duello::modes::diffusion::{DimerDiffusion, ModeDiffusion};
 use duello::modes::export::{ModeExport, ModeFile};
 use duello::modes::{binding_modes, BindingMode, ModeSpec, Modes};
@@ -94,8 +95,11 @@ impl ModeSave {
 /// The ranked modes and the 3D view of the picked one.
 #[derive(Default)]
 pub struct ModesView {
-    /// Ranked once per result, as ranking walks the whole table.
-    ranked: Option<Modes>,
+    /// Ranked once per result and cosolute, as ranking walks the whole
+    /// table; an error only for a cosolute the scan has no contact areas for.
+    ranked: Option<Result<Modes, String>>,
+    /// The cosolute shown with the PMF, so the ranking includes it too.
+    cosolute: CosoluteContact,
     /// A frame showing "Ranking…" has been drawn, so the pause that follows
     /// reads as work rather than a freeze.
     announced: bool,
@@ -209,29 +213,55 @@ pub fn mode_file(action: ModeSave, export: &ModeExport) -> Option<ModeFile> {
 
 /// Grouping and count for the pane and its exports alike; the one place to
 /// change them.
-pub fn spec() -> ModeSpec {
-    ModeSpec::default()
+pub fn spec(cosolute: CosoluteContact) -> ModeSpec {
+    ModeSpec::with_cosolute(cosolute)
+}
+
+/// The ranking, or why there is none, worded for the pane, tooltip and
+/// error banner alike.
+fn rank(archive: &ScanArchive, cosolute: CosoluteContact) -> Result<Modes, String> {
+    binding_modes(archive, spec(cosolute)).map_err(|e| format!("No binding modes: {e:#}"))
 }
 
 impl ModesView {
-    /// The scan's binding modes, ranked on first use.
-    pub fn modes(&mut self, archive: &ScanArchive) -> &Modes {
-        self.ranked
-            .get_or_insert_with(|| binding_modes(archive, spec()))
+    /// The scan's binding modes with the shown `cosolute`, ranked on first
+    /// use, or why there are none.
+    pub fn modes(
+        &mut self,
+        archive: &ScanArchive,
+        cosolute: CosoluteContact,
+    ) -> Result<&Modes, &str> {
+        self.follow(cosolute);
+        (self.ranked.get_or_insert_with(|| rank(archive, cosolute)))
+            .as_ref()
+            .map_err(String::as_str)
     }
 
-    /// `finished` is the scan to rank, None while there is none; `all_atom`
-    /// says whether the scanned structures are at hand for a PDB.
+    /// Every caller that ranks passes the shown cosolute, as File ▸ Export
+    /// can rank before, or without, the Twobody tab drawing; a change starts
+    /// over with ranking and dimers.
+    fn follow(&mut self, cosolute: CosoluteContact) {
+        if cosolute != self.cosolute {
+            self.cosolute = cosolute;
+            self.invalidate();
+        }
+    }
+
+    /// `finished` is the scan to rank, None while there is none, with the
+    /// shown `cosolute`; `all_atom` says whether the scanned structures are
+    /// at hand for a PDB.
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
         finished: Option<&ScanArchive>,
+        cosolute: CosoluteContact,
         all_atom: bool,
     ) -> Option<ModeSave> {
         let Some(archive) = finished else {
             placeholder(ui, "Available once the scan finishes");
             return None;
         };
+        self.follow(cosolute);
         let pending = self.diffusion_pending();
         if self.ranked.is_none() && !std::mem::replace(&mut self.announced, true) {
             placeholder(ui, "Ranking binding modes…");
@@ -240,13 +270,20 @@ impl ModesView {
         }
         let Self {
             ranked,
+            cosolute,
             picked,
             result,
             viewer,
             dimers,
             ..
         } = self;
-        let modes = ranked.get_or_insert_with(|| binding_modes(archive, spec()));
+        let modes = match ranked.get_or_insert_with(|| rank(archive, *cosolute)) {
+            Ok(modes) => modes,
+            Err(e) => {
+                placeholder(ui, e);
+                return None;
+            }
+        };
         if modes.modes.is_empty() {
             placeholder(ui, NO_MODES);
             return None;
@@ -272,13 +309,15 @@ impl ModesView {
     pub fn export<'a>(
         &mut self,
         archive: &'a ScanArchive,
+        cosolute: CosoluteContact,
         atoms: Option<[AllAtom; 2]>,
-    ) -> ModeExport<'a> {
-        let export = ModeExport::with_modes(archive, self.modes(archive).clone(), atoms);
-        match self.dimers() {
+    ) -> Result<ModeExport<'a>, String> {
+        let modes = self.modes(archive, cosolute)?.clone();
+        let export = ModeExport::with_modes(archive, modes, atoms);
+        Ok(match self.dimers() {
             Some(d) => export.with_diffusion(d),
             None => export,
-        }
+        })
     }
 
     /// Called every frame, pane open or not, so File ▸ Export sees it finish.
@@ -289,11 +328,14 @@ impl ModesView {
     pub fn advance(
         &mut self,
         archive: &ScanArchive,
+        cosolute: CosoluteContact,
         all_atom: bool,
         atoms: impl FnOnce() -> anyhow::Result<[AllAtom; 2]>,
         ctx: &egui::Context,
     ) {
-        let Some(modes) = self.ranked.as_ref().filter(|m| !m.modes.is_empty()) else {
+        self.follow(cosolute);
+        let ranked = self.ranked.as_ref().and_then(|r| r.as_ref().ok());
+        let Some(modes) = ranked.filter(|m| !m.modes.is_empty()) else {
             return;
         };
         let retry = all_atom && matches!(self.dimers, Some(Dimers::NoStructures));
@@ -320,7 +362,8 @@ impl ModesView {
         self.picked
     }
 
-    /// For a new result: another scene entirely, so ranking, pick and view start over.
+    /// For a new result or cosolute: another scene entirely, so ranking,
+    /// pick and view start over.
     pub fn invalidate(&mut self) {
         self.ranked = None;
         self.announced = false;
@@ -353,7 +396,7 @@ fn coverage(modes: &Modes) -> String {
     format!(
         "Explains {} of the attraction{ka} in {n} {noun} (RMSD {} Å)",
         percent(share),
-        spec().rmsd
+        spec(CosoluteContact::default()).rmsd
     )
 }
 
@@ -518,6 +561,10 @@ mod tests {
     use super::*;
     use duello::hydro::Diffusion;
 
+    fn off() -> CosoluteContact {
+        CosoluteContact::default()
+    }
+
     /// Each save writes duello's own file for it, from the ranking the pane
     /// already holds: the same bytes as `duello modes` and session extracts.
     #[test]
@@ -525,8 +572,8 @@ mod tests {
         use duello::modes::export::ModeExport;
         let archive = crate::test_archive::attractive();
         let mut view = ModesView::default();
-        let export = view.export(&archive, None);
-        let fresh = ModeExport::new(&archive, spec(), None);
+        let export = view.export(&archive, off(), None).unwrap();
+        let fresh = ModeExport::new(&archive, spec(off()), None).unwrap();
         let name = |a| mode_file(a, &export).map(|f| f.name);
         assert_eq!(name(ModeSave::Csv), Some("modes.csv".into()));
         assert_eq!(name(ModeSave::Cg(1)), Some("mode02_cg.xyz".into()));
@@ -537,9 +584,29 @@ mod tests {
         );
     }
 
+    /// ε and C₃ shift the shown PMF, so the ranking follows them, as duello
+    /// ranks with that cosolute; the same one again keeps the ranking.
+    #[test]
+    fn a_new_cosolute_reranks_the_shown_modes() {
+        use crate::test_archive::{attractive, with_contact};
+        use duello::modes::export::ModeExport;
+        let archive = with_contact(attractive());
+        let mut view = ModesView::default();
+        let mut csv = |c| view.export(&archive, c, None).unwrap().csv();
+        let scanned = csv(off());
+        let cosolute = CosoluteContact::new(0.05, 1.0).unwrap();
+        let shifted = csv(cosolute);
+        assert_ne!(shifted, scanned);
+        let want = ModeExport::new(&archive, spec(cosolute), None).unwrap();
+        assert_eq!(shifted, want.csv());
+        view.picked = 1;
+        view.modes(&archive, cosolute).unwrap();
+        assert_eq!(view.picked(), 1, "unchanged, so not reranked");
+    }
+
     /// Shares set by hand, so the wording is checked against literals.
     fn two_modes(association: bool) -> Modes {
-        let mut modes = binding_modes(&crate::test_archive::attractive(), spec());
+        let mut modes = binding_modes(&crate::test_archive::attractive(), spec(off())).unwrap();
         modes.modes.truncate(2);
         assert_eq!(modes.modes.len(), 2, "the fixture should give two modes");
         modes.association = association.then_some(-1.0);
@@ -610,21 +677,30 @@ mod tests {
             // The first frame announces the ranking, the second shows it.
             for _ in 0..2 {
                 crate::widgets::headless(|ui| {
-                    assert_eq!(view.ui(ui, archive, all_atom), None);
+                    assert_eq!(view.ui(ui, archive, off(), all_atom), None);
                 });
             }
         }
-        assert!(binding_modes(&repulsive, spec()).modes.is_empty());
+        assert!(binding_modes(&repulsive, spec(off()))
+            .unwrap()
+            .modes
+            .is_empty());
     }
 
     /// One ranking for the pane, the exports and the CLI: duello's.
     #[test]
     fn the_view_ranks_the_scans_binding_modes() {
         let archive = crate::test_archive::attractive();
-        let want = binding_modes(&archive, spec());
+        let want = binding_modes(&archive, spec(off())).unwrap();
         assert!(!want.modes.is_empty(), "the fixture should attract");
         let mut view = ModesView::default();
-        let got: Vec<f64> = view.modes(&archive).modes.iter().map(|m| m.b2).collect();
+        let got: Vec<f64> = view
+            .modes(&archive, off())
+            .unwrap()
+            .modes
+            .iter()
+            .map(|m| m.b2)
+            .collect();
         assert_eq!(got, want.modes.iter().map(|m| m.b2).collect::<Vec<_>>());
     }
 
@@ -659,8 +735,8 @@ mod tests {
                 *parsed += 1;
                 atoms.cloned().ok_or_else(|| anyhow::anyhow!("not loaded"))
             };
-            view.advance(archive, atoms.is_some(), parse, ui.ctx());
-            saved = view.ui(ui, Some(archive), atoms.is_some());
+            view.advance(archive, off(), atoms.is_some(), parse, ui.ctx());
+            saved = view.ui(ui, Some(archive), off(), atoms.is_some());
         });
         saved
     }
@@ -670,7 +746,7 @@ mod tests {
     #[test]
     fn each_frame_solves_one_dimer_until_all_are_done() {
         let (archive, atoms) = crate::test_archive::tripeptide_pair();
-        let n = binding_modes(&archive, spec()).modes.len();
+        let n = binding_modes(&archive, spec(off())).unwrap().modes.len();
         let mut view = ModesView::default();
         let mut parsed = 0;
         let seen: Vec<_> = (0..n + 5)
@@ -727,7 +803,7 @@ mod tests {
         let mut view = ModesView::default();
         let mut parsed = 0;
         let saved = |view: &mut ModesView| {
-            mode_file(ModeSave::Csv, &view.export(&archive, None))
+            mode_file(ModeSave::Csv, &view.export(&archive, off(), None).unwrap())
                 .unwrap()
                 .contents
         };
@@ -737,12 +813,12 @@ mod tests {
         assert!(view.diffusion_pending());
         assert_eq!(
             saved(&mut view),
-            ModeExport::new(&archive, spec(), None).csv()
+            ModeExport::new(&archive, spec(off()), None).unwrap().csv()
         );
         while view.diffusion_pending() {
             frame(&mut view, &archive, Some(&atoms), &mut parsed);
         }
-        let modes = binding_modes(&archive, spec());
+        let modes = binding_modes(&archive, spec(off())).unwrap();
         let d = DimerDiffusion::new(&archive, &modes, atoms.clone())
             .unwrap()
             .run();

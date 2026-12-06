@@ -235,7 +235,7 @@ impl TwobodyTab {
             sweep_blocked: self.sweep_blocker(structures),
             all_atom: self.has_scanned_structures(structures),
         };
-        self.advance_dimers(structures, ui.ctx());
+        self.advance_modes(structures, ui.ctx());
         egui::CentralPanel::default().show(ui, |ui| self.ui_windows(ui, &context));
         if let Some(action) = self.mode_save.take() {
             self.save_modes(action, structures);
@@ -279,7 +279,10 @@ impl TwobodyTab {
                 self.sweep_action = self.solution.ui(ui, normaliser, sweep_blocked);
             }
             // A scan clears the result when it starts, so modes show only once it ends.
-            Pane::Modes => self.mode_save = self.modes.ui(ui, self.result.as_ref(), all_atom),
+            Pane::Modes => {
+                let cosolute = self.cosolute.contact();
+                self.mode_save = self.modes.ui(ui, self.result.as_ref(), cosolute, all_atom);
+            }
         }
     }
 
@@ -931,9 +934,14 @@ impl TwobodyTab {
     /// The Binding Modes pane's saves, also under File ▸ Export.
     fn export_modes(&mut self, ui: &mut egui::Ui, structures: &Structures) {
         let Some(archive) = &self.result else { return };
-        if self.modes.modes(archive).modes.is_empty() {
+        let none = match self.modes.modes(archive, self.cosolute.contact()) {
+            Ok(m) if m.modes.is_empty() => Some(modes::NO_MODES),
+            Ok(_) => None,
+            Err(e) => Some(e),
+        };
+        if let Some(why) = none {
             ui.add_enabled(false, egui::Button::new("Binding modes"))
-                .on_disabled_hover_text(modes::NO_MODES);
+                .on_disabled_hover_text(why);
             return;
         }
         let all_atom = self.has_scanned_structures(structures);
@@ -965,7 +973,10 @@ impl TwobodyTab {
             }
             _ => None,
         };
-        let export = self.modes.export(archive, atoms);
+        let export = match self.modes.export(archive, self.cosolute.contact(), atoms) {
+            Ok(export) => export,
+            Err(e) => return self.error = Some(e),
+        };
         match modes::mode_file(action, &export) {
             Some(file) => self.download_string(&file.contents, &file.name),
             None => self.error = Some("The scan has no such binding mode".into()),
@@ -974,11 +985,13 @@ impl TwobodyTab {
 
     /// Binding modes' dimer diffusion, one solve per frame whether or not
     /// its pane is open; the structures are parsed only when it starts.
-    fn advance_dimers(&mut self, structures: &Structures, ctx: &egui::Context) {
+    fn advance_modes(&mut self, structures: &Structures, ctx: &egui::Context) {
         let ids = self.scanned(structures);
         let Some(archive) = &self.result else { return };
         let atoms = || scanned_atoms_of(ids, structures, archive);
-        self.modes.advance(archive, ids.is_some(), atoms, ctx);
+        let cosolute = self.cosolute.contact();
+        self.modes
+            .advance(archive, cosolute, ids.is_some(), atoms, ctx);
     }
 
     fn export_sweep(&self, ui: &mut egui::Ui) {
@@ -1137,5 +1150,22 @@ mod tests {
             tab.inputs.contact.is_some(),
             "a rerun repeats the contact pass"
         );
+    }
+
+    // An opened session's cosolute is the one binding modes rank with, so a
+    // saved CSV matches `duello modes` on that session.
+    #[test]
+    fn binding_modes_follow_the_shown_cosolute() {
+        use crate::test_archive::{attractive, with_contact};
+        use duello::modes::export::ModeExport;
+        let scan = with_contact(attractive());
+        let cosolute = CosoluteContact::new(0.05, 1.0).unwrap();
+        let want = ModeExport::new(&scan, modes::spec(cosolute), None).unwrap();
+        let want = want.csv();
+        let mut tab = TwobodyTab::new();
+        tab.show_opened(Some(scan), None, cosolute);
+        let archive = tab.result.as_ref().unwrap();
+        let shown = tab.cosolute();
+        assert_eq!(tab.modes.export(archive, shown, None).unwrap().csv(), want);
     }
 }
