@@ -9,7 +9,7 @@ mod summary;
 mod sweep;
 mod thermo;
 mod vant_hoff;
-use crate::compute::{ComputeResult, ComputeStatus, JobProgress, Scan};
+use crate::compute::{ComputeResult, ComputeStatus, Scan};
 use crate::conditions::SolutionConditions;
 use crate::files::save_file;
 use crate::forcefield::ForceField;
@@ -25,6 +25,7 @@ use duello::allatom::AllAtom;
 use duello::archive::{ScanArchive, StructureFile};
 use duello::contact::CosoluteContact;
 use duello::modes::export::atom_pair;
+use duello::pair_scan::ScanProgress;
 use duello::web_api::ScanBackend;
 use duello::web_api::ScanSettings;
 use duello::Subdivision;
@@ -74,8 +75,8 @@ pub struct TwobodyTab {
     /// The pair the shown result was scanned from, with the chains each kept,
     /// for export; None when unknown, e.g. opened from a CLI scan.
     scanned: Option<[(StructureId, Vec<String>); 2]>,
-    /// The last scan asked for the grid but ran on exact pairs.
-    fell_back: bool,
+    /// Why the last scan asked for the grid and ran on something else.
+    fell_back: Option<Fallback>,
     status: ComputeStatus,
     result: Option<ComputeResult>,
     /// Bumped by `set_result`, the only writer of `result`.
@@ -114,7 +115,7 @@ impl TwobodyTab {
             inputs: ScanInputs::default(),
             selected: [None; 2],
             scanned: None,
-            fell_back: false,
+            fell_back: None,
             status: ComputeStatus::Idle,
             result: None,
             revision: 0,
@@ -183,7 +184,7 @@ impl TwobodyTab {
         if let Some(inputs) = inputs {
             self.inputs.adopt_settings(inputs);
         }
-        self.fell_back = false;
+        self.fell_back = None;
         match scan {
             Some(scan) => {
                 // An opened scan has no request of its own: show what made it.
@@ -491,9 +492,8 @@ impl TwobodyTab {
             }
             (ComputeStatus::Idle, None) => {}
         }
-        if self.fell_back {
-            ui.weak("Grid maps didn't fit the GPU; this scan used exact pairs")
-                .on_hover_text("Try a coarser grid spacing, or keep exact pairs");
+        if let Some((note, hint)) = self.fell_back.map(Fallback::text) {
+            ui.weak(note).on_hover_text(hint);
         }
         if let Some(err) = &self.error {
             ui.colored_label(egui::Color32::RED, format!("Error: {err}"));
@@ -526,7 +526,7 @@ impl TwobodyTab {
                 "Grid spacing",
                 "Map node spacing; the bias near contact scales as its square. Each \
                 halving costs 8× the map memory, and maps that don't fit the GPU fall \
-                back to exact pairs.",
+                back to exact pairs; so does a desktop without a GPU, on the CPU.",
                 |ui| {
                     ui.add(
                         egui::DragValue::new(&mut inputs.grid.spacing)
@@ -647,7 +647,7 @@ impl TwobodyTab {
         let Some(picked) = self.pair(structures) else {
             return;
         };
-        self.fell_back = false;
+        self.fell_back = None;
         self.scanned = Some(picked.map(|(id, file)| (id, file.chains.clone())));
         let pair = picked.map(|(_, file)| file.clone());
 
@@ -671,9 +671,8 @@ impl TwobodyTab {
             match event {
                 JobEvent::Progress(p) => self.show_progress(p),
                 JobEvent::Done(Ok(result)) => {
-                    // Keep the request; the note says this scan used exact pairs.
-                    self.fell_back =
-                        self.inputs.use_grid && !matches!(result.backend, ScanBackend::Grid(_));
+                    // Keep the request; the note says what this scan ran on.
+                    self.fell_back = Fallback::of(self.inputs.use_grid, result.backend);
                     self.install_result(*result);
                     self.status = ComputeStatus::Idle;
                     self.job = None;
@@ -686,15 +685,15 @@ impl TwobodyTab {
         }
     }
 
-    fn show_progress(&mut self, progress: JobProgress) {
+    fn show_progress(&mut self, progress: ScanProgress) {
         let (current_r, total_r, contact) = match progress {
-            JobProgress::Energies(p) => {
+            ScanProgress::Energies(p) => {
                 if let (Some(point), Some(curves)) = (p.point, &mut self.curves) {
                     curves.push(point);
                 }
                 (p.done, p.total, false)
             }
-            JobProgress::Contacts { done, total } => (done, total, true),
+            ScanProgress::Contacts { done, total } => (done, total, true),
         };
         self.status = ComputeStatus::Running {
             current_r,
@@ -1095,9 +1094,56 @@ fn molecule_picker(
         );
 }
 
+/// Why a scan that asked for the grid ran on something else.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fallback {
+    /// Desktop only: no GPU, so pairs ran on the CPU.
+    NoGpu,
+    /// The maps didn't fit, so the GPU ran pairs.
+    GridTooBig,
+}
+
+impl Fallback {
+    fn of(asked_grid: bool, ran: ScanBackend) -> Option<Self> {
+        match (asked_grid, ran) {
+            (false, _) | (true, ScanBackend::Grid(_)) => None,
+            (true, ScanBackend::Simd | ScanBackend::Reference) => Some(Self::NoGpu),
+            (true, ScanBackend::Gpu) => Some(Self::GridTooBig),
+        }
+    }
+
+    /// The note, then its hover hint.
+    const fn text(self) -> (&'static str, &'static str) {
+        match self {
+            Self::NoGpu => (
+                "No GPU found; this scan used exact pairs on the CPU",
+                "Same energies as on a GPU, only slower",
+            ),
+            Self::GridTooBig => (
+                "Grid maps didn't fit the GPU; this scan used exact pairs",
+                "Try a coarser grid spacing, or keep exact pairs",
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No GPU at all is told apart from maps too big for it, whose remedy
+    /// (a coarser grid) can't help the former.
+    #[test]
+    fn a_fallback_names_its_cause() {
+        let grid = ScanBackend::Grid(Default::default());
+        assert_eq!(Fallback::of(false, ScanBackend::Gpu), None);
+        assert_eq!(Fallback::of(true, grid), None);
+        assert_eq!(
+            Fallback::of(true, ScanBackend::Gpu),
+            Some(Fallback::GridTooBig)
+        );
+        assert_eq!(Fallback::of(true, ScanBackend::Simd), Some(Fallback::NoGpu));
+    }
 
     /// Manybody ties a dynamic run to the scan it equilibrated on by this,
     /// so every way the scan is replaced must change it.
