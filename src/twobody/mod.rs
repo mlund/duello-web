@@ -75,8 +75,10 @@ pub struct TwobodyTab {
     /// The pair the shown result was scanned from, with the chains each kept,
     /// for export; None when unknown, e.g. opened from a CLI scan.
     scanned: Option<[(StructureId, Vec<String>); 2]>,
-    /// Why the last scan asked for the grid and ran on something else.
+    /// Why the last scan ran on something other than it asked for.
     fell_back: Option<Fallback>,
+    /// The running scan's grid request; the panel may change meanwhile.
+    asked_grid: bool,
     status: ComputeStatus,
     result: Option<ComputeResult>,
     /// Bumped by `set_result`, the only writer of `result`.
@@ -116,6 +118,7 @@ impl TwobodyTab {
             selected: [None; 2],
             scanned: None,
             fell_back: None,
+            asked_grid: false,
             status: ComputeStatus::Idle,
             result: None,
             revision: 0,
@@ -526,7 +529,7 @@ impl TwobodyTab {
                 "Grid spacing",
                 "Map node spacing; the bias near contact scales as its square. Each \
                 halving costs 8× the map memory, and maps that don't fit the GPU fall \
-                back to exact pairs; so does a desktop without a GPU, on the CPU.",
+                back to exact pairs.",
                 |ui| {
                     ui.add(
                         egui::DragValue::new(&mut inputs.grid.spacing)
@@ -649,6 +652,7 @@ impl TwobodyTab {
         };
         self.fell_back = None;
         self.scanned = Some(picked.map(|(id, file)| (id, file.chains.clone())));
+        self.asked_grid = self.inputs.use_grid;
         let pair = picked.map(|(_, file)| file.clone());
 
         self.error = None;
@@ -672,7 +676,7 @@ impl TwobodyTab {
                 JobEvent::Progress(p) => self.show_progress(p),
                 JobEvent::Done(Ok(result)) => {
                     // Keep the request; the note says what this scan ran on.
-                    self.fell_back = Fallback::of(self.inputs.use_grid, result.backend);
+                    self.fell_back = Fallback::of(self.asked_grid, result.backend);
                     self.install_result(*result);
                     self.status = ComputeStatus::Idle;
                     self.job = None;
@@ -1094,7 +1098,7 @@ fn molecule_picker(
         );
 }
 
-/// Why a scan that asked for the grid ran on something else.
+/// Why a scan ran on something other than it asked for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Fallback {
     /// Desktop only: no GPU, so pairs ran on the CPU.
@@ -1106,9 +1110,9 @@ enum Fallback {
 impl Fallback {
     fn of(asked_grid: bool, ran: ScanBackend) -> Option<Self> {
         match (asked_grid, ran) {
-            (false, _) | (true, ScanBackend::Grid(_)) => None,
-            (true, ScanBackend::Simd | ScanBackend::Reference) => Some(Self::NoGpu),
+            (_, ScanBackend::Simd | ScanBackend::Reference) => Some(Self::NoGpu),
             (true, ScanBackend::Gpu) => Some(Self::GridTooBig),
+            (false, ScanBackend::Gpu) | (_, ScanBackend::Grid(_)) => None,
         }
     }
 
@@ -1117,7 +1121,7 @@ impl Fallback {
         match self {
             Self::NoGpu => (
                 "No GPU found; this scan used exact pairs on the CPU",
-                "Same energies as on a GPU, only slower",
+                "The CPU runs exact pairs only, and slower than a GPU",
             ),
             Self::GridTooBig => (
                 "Grid maps didn't fit the GPU; this scan used exact pairs",
@@ -1143,6 +1147,10 @@ mod tests {
             Some(Fallback::GridTooBig)
         );
         assert_eq!(Fallback::of(true, ScanBackend::Simd), Some(Fallback::NoGpu));
+        assert_eq!(
+            Fallback::of(false, ScanBackend::Simd),
+            Some(Fallback::NoGpu)
+        );
     }
 
     /// Manybody ties a dynamic run to the scan it equilibrated on by this,
