@@ -6,10 +6,11 @@ use super::reference::Normaliser;
 use super::summary::{b2_symbol, Key, Summary};
 use super::sweep::{curve, vant_hoff, Sweep, SweepPoints, Variable, POINTS};
 use super::vant_hoff::VantHoff;
-use crate::compute::{JobProgress, ScanOptions};
+use crate::compute::ScanOptions;
 use crate::transport::{Action, Phase, Transport};
 use crate::widgets::{curve_color, curve_legend, grid, log_scaled, pick, placeholder, refit, row};
 use duello::archive::StructureFile;
+use duello::pair_scan::ScanProgress;
 use duello::web_api::{GridSpec, ScanSettings};
 use egui_plot::{HLine, HoverPosition, Line, LineStyle, Plot, Points};
 
@@ -399,10 +400,10 @@ impl Run {
         for event in job.poll() {
             match event {
                 // Sweeps request no contact pass.
-                JobEvent::Progress(JobProgress::Energies(p)) => {
+                JobEvent::Progress(ScanProgress::Energies(p)) => {
                     self.progress = p.done as f32 / p.total.max(1) as f32
                 }
-                JobEvent::Progress(JobProgress::Contacts { .. }) => {}
+                JobEvent::Progress(ScanProgress::Contacts { .. }) => {}
                 JobEvent::Done(done) => {
                     self.points.push(&*done?)?;
                     self.next();
