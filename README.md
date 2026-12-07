@@ -28,7 +28,8 @@ the site with all releases.
 cargo run --release
 ```
 
-Runs as a native desktop application with GPU acceleration.
+Runs as a native desktop application with GPU acceleration. Without a GPU,
+scans run exact pairs on the CPU, more slowly.
 
 ### WASM Development Server
 
