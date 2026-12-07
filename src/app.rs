@@ -295,8 +295,8 @@ impl DuelloApp {
             ui.weak("GPU ✓")
                 .on_hover_text("A GPU/WebGPU adapter is available for scans");
         } else {
-            ui.colored_label(egui::Color32::LIGHT_RED, "No GPU")
-                .on_hover_text("Scans need WebGPU (Chrome 113+, Edge 113+)");
+            ui.weak("No GPU")
+                .on_hover_text("Scans run on the CPU: exact pairs only, and slower");
         }
         #[cfg(not(target_arch = "wasm32"))]
         crate::version::ui(ui);

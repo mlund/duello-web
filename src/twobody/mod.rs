@@ -36,10 +36,6 @@ pub use reference::Normaliser;
 use solution_scan::{SolutionScan, Start, SweepAction};
 use summary::Facts;
 
-/// Why Run is disabled, kept on the status line while it applies.
-const NO_GPU: &str =
-    "No GPU/WebGPU adapter found. A WebGPU-capable browser is required (Chrome 113+, Edge 113+).";
-
 /// Typical protein separations; typed values may go past either end. Not
 /// from 0, which a drag would otherwise reach: full overlap.
 const R_SLIDER: std::ops::RangeInclusive<f64> = 5.0..=150.0;
@@ -111,10 +107,10 @@ impl TwobodyTab {
         #[cfg(not(target_arch = "wasm32"))]
         let gpu_available = duello::backend::GpuBackend::is_available();
         if !gpu_available {
-            log::warn!("No GPU adapter found. Scan requires WebGPU support.");
+            log::warn!("No GPU adapter found; scans run on the CPU.");
         }
         Self {
-            inputs: ScanInputs::default(),
+            inputs: default_inputs(gpu_available),
             selected: [None; 2],
             scanned: None,
             fell_back: None,
@@ -456,9 +452,7 @@ impl TwobodyTab {
 
     /// Why no scan of the picked pair can start, if none can.
     fn inputs_blocker(&self, structures: &Structures) -> Option<&'static str> {
-        if !self.gpu_available {
-            Some(NO_GPU)
-        } else if self.pair(structures).is_none() {
+        if self.pair(structures).is_none() {
             Some("Pick both molecules from Onebody's structures")
         } else if !self.inputs.rmin_auto && self.inputs.rmin >= self.inputs.rmax {
             Some("The R range must have a lower end below its upper end")
@@ -1098,6 +1092,14 @@ fn molecule_picker(
         );
 }
 
+/// The grid needs a GPU; without one, start on what will run.
+fn default_inputs(gpu_available: bool) -> ScanInputs {
+    ScanInputs {
+        use_grid: gpu_available,
+        ..ScanInputs::default()
+    }
+}
+
 /// Why a scan ran on something other than it asked for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Fallback {
@@ -1134,6 +1136,27 @@ impl Fallback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without a GPU the grid can't run, so the panel starts on what will.
+    #[test]
+    fn without_a_gpu_the_default_is_exact_pairs() {
+        assert!(default_inputs(true).use_grid);
+        assert!(!default_inputs(false).use_grid);
+    }
+
+    /// A desktop without a GPU scans on the CPU, so nothing blocks it there.
+    #[test]
+    fn no_gpu_does_not_block_a_scan() {
+        let tab = TwobodyTab {
+            gpu_available: false,
+            ..TwobodyTab::new()
+        };
+        let blocker = tab.inputs_blocker(&Structures::default());
+        assert_eq!(
+            blocker,
+            Some("Pick both molecules from Onebody's structures")
+        );
+    }
 
     /// No GPU at all is told apart from maps too big for it, whose remedy
     /// (a coarser grid) can't help the former.
