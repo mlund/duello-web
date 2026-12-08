@@ -564,9 +564,9 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "cgkitten"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8b4d9ca718440257dc27a9f6027ea9b47116f648dec02cc1281d95bf55b745b"
+checksum = "d85701e9740635056a8ea914fec8f732175cbffb0a9cbe4fef007f67016d1838"
 dependencies = [
  "interatomic",
  "kdtree",
@@ -1107,7 +1107,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 [[package]]
 name = "duello"
 version = "0.16.0"
-source = "git+https://github.com/mlund/duello.git?rev=c8d367f#c8d367feb6af1d3f2adedbca597222cdaa551768"
+source = "git+https://github.com/mlund/duello.git?rev=cee0863#cee0863f15b282cdeb3f7a0806eeca7f64319ecd"
 dependencies = [
  "anyhow",
  "approx",
@@ -1613,7 +1613,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 [[package]]
 name = "faunus"
 version = "3.0.0-beta.3"
-source = "git+https://github.com/mlund/faunus-rs.git#81dc8239c872e0d20a8439fd2eb9c5f086ba3ce6"
+source = "git+https://github.com/mlund/faunus-rs.git#41b6c6d86d6b6df4b7e05bd0ca12c9a90949476e"
 dependencies = [
  "anyhow",
  "average 0.13.1",
