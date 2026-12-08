@@ -144,12 +144,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "array-bin-ops"
-version = "0.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d6070754db16e90f0640c7c8e2bea8c26b06ef409991e2ac7ae0ee545c67bf5"
-
-[[package]]
 name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -570,10 +564,11 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "cgkitten"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d5dd4482343e048c665a8ebe9edffd7650a5ce1b9c8b264c7621bcd3e5f86ff"
+checksum = "d8b4d9ca718440257dc27a9f6027ea9b47116f648dec02cc1281d95bf55b745b"
 dependencies = [
+ "interatomic",
  "kdtree",
  "log",
  "rand 0.8.8",
@@ -1112,7 +1107,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 [[package]]
 name = "duello"
 version = "0.16.0"
-source = "git+https://github.com/mlund/duello.git?rev=c926ae8#c926ae89305b94e41f8ce9fa7968f26c46eae52d"
+source = "git+https://github.com/mlund/duello.git?rev=c8d367f#c8d367feb6af1d3f2adedbca597222cdaa551768"
 dependencies = [
  "anyhow",
  "approx",
@@ -1126,7 +1121,6 @@ dependencies = [
  "glam 0.30.10",
  "hydrocrab",
  "icotable 0.4.0 (git+https://github.com/mlund/icotable.git?rev=7bc3b0c)",
- "iter_num_tools",
  "itertools 0.14.0",
  "itertools-num",
  "log",
@@ -1528,7 +1522,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1619,10 +1613,11 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 [[package]]
 name = "faunus"
 version = "3.0.0-beta.3"
-source = "git+https://github.com/mlund/faunus-rs.git#f0701d8b69f2f71a9600caf03ff78f4cf581fd4c"
+source = "git+https://github.com/mlund/faunus-rs.git#81dc8239c872e0d20a8439fd2eb9c5f086ba3ce6"
 dependencies = [
  "anyhow",
  "average 0.13.1",
+ "cgkitten",
  "derive-getters",
  "derive_builder",
  "derive_more",
@@ -2496,7 +2491,8 @@ dependencies = [
 [[package]]
 name = "interatomic"
 version = "0.7.0"
-source = "git+https://github.com/mlund/interatomic.git#2e1fcdc1168cd6b8780ef8d002beda7299b36401"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0582ef5694935f943ddee71cb8e708810148ded20ed678adfb1799672391f09e"
 dependencies = [
  "bytemuck",
  "coulomb",
@@ -2540,16 +2536,6 @@ name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
-
-[[package]]
-name = "iter_num_tools"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "411996c18c42b4b062a4adad27a7688125adea7c54db1e38fd34d952e031f4a4"
-dependencies = [
- "array-bin-ops",
- "num-traits",
-]
 
 [[package]]
 name = "itertools"
@@ -4408,7 +4394,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4846,10 +4832,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5752,7 +5738,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
